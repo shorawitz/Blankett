@@ -28,6 +28,9 @@ struct LockedField {
 struct Form {
     QList<FieldSpec> fields; // radio buttons: one spec per button, sharing the group's name
     QList<LockedField> locked;
+    // The form's calculation order (/CO): indexes into `fields`, first worked out first.
+    // Locked fields keep their own places in it, so they aren't listed.
+    QList<int> calculationOrder;
     bool hasXfa = false;  // the form also has an XFA version, which some readers prefer
     QString problem;      // if it couldn't be read at all
     bool ok() const { return problem.isEmpty(); }

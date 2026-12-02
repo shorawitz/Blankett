@@ -4,6 +4,7 @@
 // The design window: drawing fields with the mouse, changing them in the properties
 // panel, undo, and the saved file read back the way a viewer reads it.
 
+#include "calculationorderdialog.h"
 #include "fieldcalc.h"
 #include "fieldformat.h"
 #include "fielditem.h"
@@ -11,13 +12,16 @@
 #include "pageview.h"
 #include "propertiespanel.h"
 
+#include <KActionCollection>
 #include <KLocalizedString>
 
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QLabel>
 #include <QListWidget>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -526,6 +530,89 @@ private Q_SLOTS:
         QCOMPARE(view->field(a)->spec().name, group);
         QCOMPARE(view->field(b)->spec().name, u"Other"_s);
         QCOMPARE(view->field(total)->spec().calculation.fields, QStringList({group}));
+    }
+
+    // The calculation order, set as one undo step, saved to /CO and read back on opening.
+    void calculationOrder()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        PropertiesPanel *panel = w->propertiesPanel();
+        QAction *orderAction = w->actionCollection()->action(u"calculation_order"_s);
+        QVERIFY(orderAction);
+        QVERIFY(!orderAction->isEnabled());
+        auto calculated = [&](const QString &name, qreal y, const QString &expression) {
+            const int id = view->drawField(FieldSpec::Kind::Text, 0, QRectF(250, y, 90, 18));
+            FieldSpec s = view->field(id)->spec();
+            s.name = name;
+            if (!expression.isEmpty()) {
+                s.calculation.kind = FieldCalc::Calculation::Kind::Notation;
+                s.calculation.expression = expression;
+            }
+            view->changeField(id, s, u"test"_s);
+            return id;
+        };
+        calculated(u"Qty"_s, 60, {});
+        const int total = calculated(u"Total"_s, 90, u"Subtotal + Tax"_s);
+        const int subtotal = calculated(u"Subtotal"_s, 120, u"Qty * 2"_s);
+        const int tax = calculated(u"Tax"_s, 150, u"Subtotal * 0.1"_s);
+        QCOMPARE(view->calculationOrder(), QList<int>({total, subtotal, tax}));
+        QVERIFY(orderAction->isEnabled());
+
+        const int before = view->undoStack()->index();
+        view->setCalculationOrder({subtotal, tax, total});
+        QCOMPARE(view->undoStack()->index(), before + 1);
+        QCOMPARE(view->calculationOrder(), QList<int>({subtotal, tax, total}));
+        view->selectField(total);
+        QCOMPARE(panel->orderLabel()->text(), u"3 of 3"_s);
+        QVERIFY(panel->orderLabel()->isVisibleTo(panel));
+        view->undoStack()->undo();
+        QCOMPARE(view->calculationOrder(), QList<int>({total, subtotal, tax}));
+        view->undoStack()->redo();
+
+        // A field removed and put back by undo keeps its place.
+        view->selectField(tax);
+        view->removeSelected();
+        QCOMPARE(view->calculationOrder(), QList<int>({subtotal, total}));
+        view->undoStack()->undo();
+        QCOMPARE(view->calculationOrder(), QList<int>({subtotal, tax, total}));
+
+        const QString saved = m_dir.filePath(u"order.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        {
+            QPDF pdf;
+            const QByteArray bytes = readFile(saved);
+            pdf.processMemoryFile("t.pdf", bytes.constData(), size_t(bytes.size()));
+            QPDFObjectHandle co = pdf.getRoot().getKey("/AcroForm").getKey("/CO");
+            QStringList names;
+            for (QPDFObjectHandle &f : co.aitems())
+                names << QString::fromStdString(f.getKey("/T").getUTF8Value());
+            QCOMPARE(names, QStringList({u"Subtotal"_s, u"Tax"_s, u"Total"_s}));
+        }
+
+        // Opened again, the form's own order is the one shown.
+        MainWindow again;
+        QVERIFY(again.openFile(saved));
+        QStringList names;
+        for (int id : again.pageView()->calculationOrder())
+            names << again.pageView()->field(id)->spec().name;
+        QCOMPARE(names, QStringList({u"Subtotal"_s, u"Tax"_s, u"Total"_s}));
+    }
+
+    void calculationOrderDialog()
+    {
+        CalculationOrderDialog dialog({{1, u"Total"_s}, {2, u"Subtotal"_s}, {3, u"Tax"_s}});
+        QCOMPARE(dialog.list()->currentRow(), 0);
+        QVERIFY(!dialog.upButton()->isEnabled());
+        dialog.list()->setCurrentRow(1);
+        QTest::mouseClick(dialog.upButton(), Qt::LeftButton);
+        QCOMPARE(dialog.order(), QList<int>({2, 1, 3}));
+        QCOMPARE(dialog.list()->currentRow(), 0);
+        dialog.list()->setCurrentRow(1);
+        QTest::mouseClick(dialog.downButton(), Qt::LeftButton);
+        QCOMPARE(dialog.order(), QList<int>({2, 3, 1}));
+        QVERIFY(!dialog.downButton()->isEnabled());
     }
 
     void radioButtonsShareAName()

@@ -3,6 +3,7 @@
 
 #include "mainwindow.h"
 
+#include "calculationorderdialog.h"
 #include "fielditem.h"
 #include "formreader.h"
 #include "formwriter.h"
@@ -45,6 +46,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(m_view->undoStack(), &QUndoStack::cleanChanged, this, &MainWindow::updateTitle);
     connect(m_view, &PageView::selectedFieldChanged, this, &MainWindow::updateActions);
+    // Any change can make a field start or stop calculating.
+    connect(m_view->undoStack(), &QUndoStack::indexChanged, this, &MainWindow::updateActions);
+    connect(m_panel, &PropertiesPanel::calculationOrderRequested, this, &MainWindow::editCalculationOrder);
     connect(m_view, &PageView::toolChanged, this, [this] {
         const std::optional<FieldSpec::Kind> tool = m_view->tool();
         (tool ? m_toolActions.value(int(*tool)) : m_selectTool)->setChecked(true);
@@ -88,6 +92,11 @@ void MainWindow::setupActions()
     remove->setIcon(QIcon::fromTheme(u"edit-delete"_s));
     ac->setDefaultShortcut(remove, QKeySequence::Delete);
     connect(remove, &QAction::triggered, m_view, &PageView::removeSelected);
+
+    QAction *order = ac->addAction(u"calculation_order"_s);
+    order->setText(i18nc("@action", "Calculation Order…"));
+    order->setIcon(QIcon::fromTheme(u"view-sort"_s));
+    connect(order, &QAction::triggered, this, &MainWindow::editCalculationOrder);
 
     // The field tools: pick one, then drag (or click) on a page. Select is the resting state.
     m_tools = new QActionGroup(this);
@@ -144,6 +153,9 @@ void MainWindow::updateActions()
             a->setEnabled(open);
     if (QAction *remove = actionCollection()->action(u"remove_field"_s))
         remove->setEnabled(m_view->selectedField() != nullptr);
+    // Only an order of two or more can change.
+    if (QAction *order = actionCollection()->action(u"calculation_order"_s))
+        order->setEnabled(m_view->calculationOrder().size() > 1);
 }
 
 bool MainWindow::openFile(const QString &path)
@@ -179,7 +191,7 @@ bool MainWindow::openFile(const QString &path)
     QList<PageView::LockedBox> locked;
     for (const FormReader::LockedField &l : form.locked)
         locked << PageView::LockedBox{l.name, l.page, l.page >= 0 ? shown(l.page, l.rect) : QRectF(), l.reason};
-    m_view->setForm(fields, locked);
+    m_view->setForm(fields, locked, form.calculationOrder);
 
     QStringList notes;
     if (!locked.isEmpty())
@@ -221,6 +233,30 @@ QList<FieldSpec> MainWindow::fieldsToWrite() const
     return out;
 }
 
+QList<int> MainWindow::calculationOrderToWrite() const
+{
+    // fieldsToWrite() is in the view's field order.
+    QHash<int, int> indexOf;
+    const QList<FieldItem *> all = m_view->fields();
+    for (qsizetype i = 0; i < all.size(); ++i)
+        indexOf.insert(all.at(i)->id(), int(i));
+    QList<int> out;
+    for (int id : m_view->calculationOrder())
+        out << indexOf.value(id, -1);
+    return out;
+}
+
+void MainWindow::editCalculationOrder()
+{
+    QList<QPair<int, QString>> fields;
+    for (int id : m_view->calculationOrder())
+        if (const FieldItem *f = m_view->field(id))
+            fields << qMakePair(id, f->spec().name);
+    CalculationOrderDialog dialog(fields, this);
+    if (dialog.exec() == QDialog::Accepted)
+        m_view->setCalculationOrder(dialog.order());
+}
+
 QString MainWindow::suggestedSavePath() const
 {
     if (!m_savePath.isEmpty())
@@ -231,7 +267,7 @@ QString MainWindow::suggestedSavePath() const
 
 bool MainWindow::saveTo(const QString &path)
 {
-    const FormWriter::Result result = FormWriter::writeForm(m_original, fieldsToWrite());
+    const FormWriter::Result result = FormWriter::writeForm(m_original, fieldsToWrite(), calculationOrderToWrite());
     if (!result.ok()) {
         KMessageBox::error(this, result.problem, i18nc("@title:window", "Not Saved"));
         return false;

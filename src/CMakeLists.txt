@@ -24,6 +24,7 @@ kde_target_enable_exceptions(blankettcore PRIVATE)
 
 # The window, the page view and the field items.
 add_library(blankettui STATIC
+    ui/calculationorderdialog.cpp ui/calculationorderdialog.h
     ui/fielditem.cpp ui/fielditem.h
     ui/mainwindow.cpp ui/mainwindow.h
     ui/pageview.cpp ui/pageview.h

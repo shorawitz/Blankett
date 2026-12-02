@@ -2,10 +2,12 @@
 <!-- SPDX-FileCopyrightText: 2026 David Christensen -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!DOCTYPE gui SYSTEM "kpartgui.dtd">
-<gui name="blankett" version="1">
+<gui name="blankett" version="2">
   <MenuBar>
     <Menu name="edit">
       <Action name="remove_field"/>
+      <Separator/>
+      <Action name="calculation_order"/>
     </Menu>
     <Menu name="view">
       <Action name="show_properties"/>

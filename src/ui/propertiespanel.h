@@ -38,10 +38,15 @@ public:
     QComboBox *calculationCombo() const { return m_calculation; }
     QListWidget *calculationFields() const { return m_calcFields; }
     QLineEdit *notationEdit() const { return m_notation; }
+    QLabel *orderLabel() const { return m_orderLabel; }
     QCheckBox *requiredCheck() const { return m_required; }
     QSpinBox *decimalsSpin() const { return m_decimals; }
     QLineEdit *currencyEdit() const { return m_currency; }
     QPlainTextEdit *optionsEdit() const { return m_options; }
+
+Q_SIGNALS:
+    // "Change…" next to where the field comes in the calculation order.
+    void calculationOrderRequested();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -103,6 +108,8 @@ private:
     QComboBox *m_calculation;
     QListWidget *m_calcFields;
     QLineEdit *m_notation;
+    QWidget *m_order;
+    QLabel *m_orderLabel;
 
     QGroupBox *m_choiceBox;
     QPlainTextEdit *m_options;

@@ -37,6 +37,11 @@ Result addFields(const QByteArray &pdf, const QList<FieldSpec> &fields);
 // are changed in place where they differ, the ones not listed are removed, and the new
 // ones (no origin) are added. Fields FormReader locks are never touched. Only what
 // changed is written, so what Blankett doesn't model about a field stays as it was.
-// Fields that start calculating join the end of /CO; the others keep their place.
-Result writeForm(const QByteArray &pdf, const QList<FieldSpec> &fields);
+//
+// `calculationOrder` is the order calculated fields are worked out in (/CO), as indexes
+// into `fields`; fields that calculate but aren't listed follow, in the order of
+// `fields`. Without one, the fields keep their places and fields that start calculating
+// join the end. Locked fields keep their own places in /CO either way, and /CO is left
+// as it is when the order of Blankett's fields in it doesn't change.
+Result writeForm(const QByteArray &pdf, const QList<FieldSpec> &fields, const QList<int> &calculationOrder = {});
 }
