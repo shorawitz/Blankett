@@ -43,6 +43,8 @@ public:
     QLineEdit *notationEdit() const { return m_notation; }
     QLabel *orderLabel() const { return m_orderLabel; }
     QCheckBox *requiredCheck() const { return m_required; }
+    QCheckBox *readOnlyCheck() const { return m_readOnly; }
+    QCheckBox *lockResultCheck() const { return m_lockResult; }
     QSpinBox *decimalsSpin() const { return m_decimals; }
     QLineEdit *currencyEdit() const { return m_currency; }
     QPlainTextEdit *optionsEdit() const { return m_options; }
@@ -86,6 +88,8 @@ private:
     QLineEdit *m_tooltip;
     QCheckBox *m_required;
     QCheckBox *m_readOnly;
+    // Read-only again, where a calculated field's settings are: the result can't be typed over.
+    QCheckBox *m_lockResult;
     // A tick for having one, and its colour.
     QCheckBox *m_hasBorder;
     KColorButton *m_border;
