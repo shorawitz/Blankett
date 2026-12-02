@@ -58,6 +58,14 @@ public:
     // The picture of a page as last rendered (empty if it isn't), for tests.
     QImage pagePicture(int page) const;
 
+    // The page being looked at: the one a third of the way down the window.
+    int currentPage() const { return m_currentPage; }
+    // Scrolls so the page's top is at the top of the window.
+    void goToPage(int page);
+    // A small picture of a page `width` pixels wide, with the fields on it, for the Pages
+    // panel. The page itself is rendered once per width and kept.
+    QImage thumbnail(int page, int width) const;
+
     // The kind of field the next drag (or click) on a page draws; nothing for selecting.
     void setTool(std::optional<FieldSpec::Kind> kind);
     std::optional<FieldSpec::Kind> tool() const { return m_tool; }
@@ -121,6 +129,9 @@ Q_SIGNALS:
     void selectedFieldChanged();
     void toolChanged();
     void zoomChanged(qreal zoom);
+    // A document was opened or closed: the pages are others.
+    void pagesChanged();
+    void currentPageChanged(int page);
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -137,6 +148,7 @@ private:
     void renderPages();
     int pageAt(QPointF scenePos, QPointF *pagePos) const;
     void nudgeSelected(QPointF delta);
+    void updateCurrentPage();
 
     std::unique_ptr<Poppler::Document> m_document;
     QList<QGraphicsRectItem *> m_pages;
@@ -155,5 +167,8 @@ private:
     qreal m_zoom = 1.0;
     bool m_fitWidth = true; // follow the window's width until zoomed by hand
     QTimer m_renderTimer;
+    int m_currentPage = -1;
+    mutable QHash<int, QImage> m_thumbnailBase; // page -> rendered page, at m_thumbnailWidth
+    mutable int m_thumbnailWidth = 0;
     QUndoStack *m_undo;
 };

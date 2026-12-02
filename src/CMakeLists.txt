@@ -29,6 +29,7 @@ add_library(blankettui STATIC
     ui/mainwindow.cpp ui/mainwindow.h
     ui/pageview.cpp ui/pageview.h
     ui/propertiespanel.cpp ui/propertiespanel.h
+    ui/thumbnailpanel.cpp ui/thumbnailpanel.h
 )
 target_include_directories(blankettui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ui)
 target_link_libraries(blankettui PUBLIC

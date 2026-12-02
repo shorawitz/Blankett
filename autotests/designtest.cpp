@@ -12,6 +12,7 @@
 #include "mainwindow.h"
 #include "pageview.h"
 #include "propertiespanel.h"
+#include "thumbnailpanel.h"
 
 #include <KActionCollection>
 #include <KColorButton>
@@ -785,6 +786,60 @@ private Q_SLOTS:
             shown += list->item(i)->isHidden() ? 0 : 1;
         QCOMPARE(shown, 10); // Amount 10 to 19
         QVERIFY(list->item(rowOf(u"Amount 30"_s))->isHidden());
+    }
+
+    // The Pages panel: a thumbnail per page, clicking one goes there, scrolling the view
+    // moves the highlight, and a page's fields show on its thumbnail.
+    void pagesPanel()
+    {
+        QByteArray three;
+        {
+            QPDF pdf;
+            const QByteArray one = makePdf();
+            pdf.processMemoryFile("t.pdf", one.constData(), size_t(one.size()));
+            QPDFPageDocumentHelper pages(pdf);
+            QPDFObjectHandle first = pages.getAllPages().at(0).getObjectHandle();
+            for (int i = 0; i < 2; ++i)
+                pages.addPage(QPDFPageObjectHelper(pdf.makeIndirectObject(first.shallowCopy())), false);
+            QPDFWriter w(pdf);
+            w.setOutputMemory();
+            w.write();
+            auto buf = w.getBufferSharedPointer();
+            three = QByteArray(reinterpret_cast<const char *>(buf->getBuffer()), qsizetype(buf->getSize()));
+        }
+        auto w = openWindow(three);
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        ThumbnailPanel *panel = w->pagesPanel();
+        QVERIFY(panel->isVisibleTo(w.get()));
+        QCOMPARE(panel->count(), 3);
+        QCOMPARE(view->currentPage(), 0);
+        QTRY_VERIFY(panel->drawnCount() > 0);
+
+        // Clicking the second page's thumbnail puts its top at the top of the window.
+        panel->setCurrentRow(1);
+        QCOMPARE(view->currentPage(), 1);
+        const QPoint top = view->viewPosOf(1, {0, 0});
+        QVERIFY2(top.y() >= 0 && top.y() < 20, qPrintable(QString::number(top.y())));
+
+        // The last one: as far as the view scrolls.
+        panel->setCurrentRow(2);
+        QCOMPARE(view->currentPage(), 2);
+        QCOMPARE(view->verticalScrollBar()->value(), view->verticalScrollBar()->maximum());
+
+        // Scrolling the view back to the first page moves the highlight with it.
+        view->verticalScrollBar()->setValue(0);
+        QCOMPARE(view->currentPage(), 0);
+        QCOMPARE(panel->currentRow(), 0);
+
+        // A field on page 2 shows on its thumbnail: Breeze blue where it is.
+        view->drawField(FieldSpec::Kind::Text, 1, QRectF(100, 100, 300, 100));
+        const QImage thumb = view->thumbnail(1, 200);
+        const qreal scale = 200.0 / 612;
+        const QColor inside = thumb.pixelColor(int(250 * scale), int(150 * scale));
+        QVERIFY2(inside.blue() > inside.red() + 20, qPrintable(inside.name()));
+        const QColor empty = view->thumbnail(2, 200).pixelColor(int(250 * scale), int(150 * scale));
+        QCOMPARE(empty, QColor(Qt::white));
     }
 
     void radioButtonsShareAName()

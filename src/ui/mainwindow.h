@@ -17,6 +17,7 @@ class PropertiesPanel;
 class QAction;
 class QActionGroup;
 
+class ThumbnailPanel;
 class MainWindow : public KXmlGuiWindow
 {
     Q_OBJECT
@@ -27,6 +28,7 @@ public:
     bool openFile(const QString &path);
     PageView *pageView() const { return m_view; }
     PropertiesPanel *propertiesPanel() const { return m_panel; }
+    ThumbnailPanel *pagesPanel() const { return m_pages; }
     QAction *toolAction(FieldSpec::Kind kind) const { return m_toolActions.value(int(kind)); }
 
     // The designed fields as FormWriter wants them: boxes in each page's own coordinates.
@@ -55,6 +57,7 @@ private:
 
     PageView *m_view;
     PropertiesPanel *m_panel;
+    ThumbnailPanel *m_pages = nullptr;
     QByteArray m_original;          // the file as opened; every save starts from it
     QList<PageGeometry> m_geometry; // how each page is shown
     QString m_openedPath;
