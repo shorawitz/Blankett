@@ -372,6 +372,71 @@ private Q_SLOTS:
                 QCOMPARE(f.checked, f.exportValue == u"Small"_s);
     }
 
+    // Colouring a form's own check box draws it again, with the mark the form chose; a
+    // mark Blankett doesn't know leaves the drawing as it was.
+    void buttonColours()
+    {
+        auto onStream = [](QPDFObjectHandle widget, const std::string &state) {
+            return streamOf(widget.getKey("/AP").getKey("/N").getKey(state));
+        };
+        QByteArray original;
+        {
+            Opened o = open(makeForm());
+            QPDFObjectHandle agree = o.field("Agree");
+            agree.getKey("/MK").replaceKey("/CA", QPDFObjectHandle::newString("8")); // a cross
+            agree.getKey("/AP").replaceKey("/D", agree.getKey("/AP").getKey("/N"));
+            original = bytesOf(*o.pdf);
+        }
+        FormReader::Form form = FormReader::read(original);
+        for (FieldSpec &f : form.fields)
+            if (f.kind == FieldSpec::Kind::CheckBox || f.kind == FieldSpec::Kind::Radio) {
+                f.background = QColor(255, 255, 0);
+                f.border = QColor(0, 0, 0);
+            }
+        FormWriter::Result r = FormWriter::writeForm(original, form.fields);
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        {
+            Opened o = open(r.pdf);
+            QPDFObjectHandle agree = o.field("Agree");
+            QCOMPARE(agree.getKey("/MK").getKey("/BG").getArrayNItems(), 3);
+            QVERIFY(agree.getKey("/BS").isDictionary());
+            const std::string on = onStream(agree, "/On");
+            QVERIFY2(on.find("1 1 0 rg") != std::string::npos, on.c_str());
+            QVERIFY2(on.find("(8) Tj") != std::string::npos, on.c_str());
+            QVERIFY(onStream(agree, "/Off").find("1 1 0 rg") != std::string::npos);
+            QVERIFY(!agree.getKey("/AP").hasKey("/D"));
+            for (QPDFObjectHandle &kid : o.field("Size").getKey("/Kids").aitems())
+                QVERIFY(streamOf(kid.getKey("/AP").getKey("/N").getKey("/Off")).find(" c\n") != std::string::npos); // a circle
+        }
+        // Read back the same, and taken off again.
+        FormReader::Form again = FormReader::read(r.pdf);
+        QCOMPARE(named(again.fields, u"Agree"_s)->background, QColor(255, 255, 0));
+        for (FieldSpec &f : again.fields)
+            f.background = f.border = QColor();
+        r = FormWriter::writeForm(r.pdf, again.fields);
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        {
+            Opened o = open(r.pdf);
+            QVERIFY(!o.field("Agree").getKey("/MK").hasKey("/BG"));
+            QVERIFY(onStream(o.field("Agree"), "/On").find(" rg") == std::string::npos);
+        }
+
+        // A mark Blankett has no metrics for: the form's drawing is kept.
+        QByteArray odd;
+        {
+            Opened o = open(makeForm());
+            o.field("Agree").getKey("/MK").replaceKey("/CA", QPDFObjectHandle::newString("q"));
+            odd = bytesOf(*o.pdf);
+        }
+        FormReader::Form oddForm = FormReader::read(odd);
+        named(oddForm.fields, u"Agree"_s)->background = QColor(255, 255, 0);
+        r = FormWriter::writeForm(odd, oddForm.fields);
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        Opened o = open(r.pdf);
+        QCOMPARE(o.field("Agree").getKey("/MK").getKey("/BG").getArrayNItems(), 3);
+        QVERIFY(onStream(o.field("Agree"), "/On").find(" rg") == std::string::npos);
+    }
+
     void radioGroupNeedsOneName()
     {
         const QByteArray original = makeForm();

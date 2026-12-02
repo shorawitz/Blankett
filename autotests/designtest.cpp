@@ -13,6 +13,7 @@
 #include "propertiespanel.h"
 
 #include <KActionCollection>
+#include <KColorButton>
 #include <KLocalizedString>
 
 #include <QAction>
@@ -613,6 +614,49 @@ private Q_SLOTS:
         QTest::mouseClick(dialog.downButton(), Qt::LeftButton);
         QCOMPARE(dialog.order(), QList<int>({2, 3, 1}));
         QVERIFY(!dialog.downButton()->isEnabled());
+    }
+
+    // Border and background set in the panel: off by default, one undo step each,
+    // saved to /MK and drawn.
+    void borderAndBackground()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        PropertiesPanel *panel = w->propertiesPanel();
+        const int box = view->placeField(FieldSpec::Kind::CheckBox, 0, {200, 200});
+        QVERIFY(!panel->borderCheck()->isChecked());
+        QVERIFY(!panel->borderButton()->isEnabled());
+        QVERIFY(!panel->backgroundCheck()->isChecked());
+
+        panel->borderCheck()->setChecked(true);
+        QVERIFY(panel->borderButton()->isEnabled());
+        QCOMPARE(view->field(box)->spec().border, QColor(Qt::black));
+        const int before = view->undoStack()->index();
+        panel->backgroundCheck()->setChecked(true);
+        panel->backgroundButton()->setColor(QColor(255, 255, 204));
+        QCOMPARE(view->field(box)->spec().background, QColor(255, 255, 204));
+        view->undoStack()->undo();
+        view->undoStack()->undo();
+        QCOMPARE(view->undoStack()->index(), before);
+        QVERIFY(!view->field(box)->spec().background.isValid());
+        QVERIFY(!panel->backgroundCheck()->isChecked());
+        view->undoStack()->redo();
+        view->undoStack()->redo();
+        QCOMPARE(panel->backgroundButton()->color(), QColor(255, 255, 204));
+
+        const QString saved = m_dir.filePath(u"colours.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        QPDF pdf;
+        const QByteArray bytes = readFile(saved);
+        pdf.processMemoryFile("t.pdf", bytes.constData(), size_t(bytes.size()));
+        QPDFObjectHandle mk = pdf.getRoot().getKey("/AcroForm").getKey("/Fields").getArrayItem(0).getKey("/MK");
+        QCOMPARE(mk.getKey("/BC").getArrayNItems(), 3);
+        QCOMPARE(mk.getKey("/BG").getArrayItem(2).getNumericValue(), 0.8);
+
+        // Unticked: none again.
+        panel->borderCheck()->setChecked(false);
+        QVERIFY(!view->field(box)->spec().border.isValid());
     }
 
     void radioButtonsShareAName()

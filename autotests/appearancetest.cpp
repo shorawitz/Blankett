@@ -134,6 +134,17 @@ private Q_SLOTS:
         list.rect.setHeight(50);
         list.options = {u"Red"_s, u"Green"_s, u"Blue"_s};
         add(list, 480);
+        // Coloured: a check box (on), a radio button (off) and a signature field.
+        for (const auto &[kind, x, w, on] : {std::tuple{FieldSpec::Kind::CheckBox, 100.0, 20.0, true}, std::tuple{FieldSpec::Kind::Radio, 140.0, 20.0, false},
+                                             std::tuple{FieldSpec::Kind::Signature, 180.0, 120.0, false}}) {
+            FieldSpec f;
+            f.kind = kind;
+            f.rect = QRectF(x, 0, w, kind == FieldSpec::Kind::Signature ? 40 : 20);
+            f.checked = on;
+            add(f, 420);
+            fields.last().background = QColor(255, 255, 204);
+            fields.last().border = QColor(41, 128, 185);
+        }
         QFile out(QString::fromLocal8Bit(path));
         QVERIFY(out.open(QIODevice::WriteOnly));
         out.write(FormWriter::addFields(makePlainPdf(), fields).pdf);
@@ -263,6 +274,57 @@ private Q_SLOTS:
         const Drawn d = draw(f);
         QVERIFY(d.stream.contains("1 0 0 RG"));
         QVERIFY(d.stream.contains("0 0 1 rg 0 0 200 24 re f"));
+    }
+
+    // Check boxes, radio buttons and signature fields draw their background and border
+    // too: a square, a circle for a radio button, a box for a signature not yet signed.
+    void buttonsAndSignaturesFramed()
+    {
+        auto field = [](FieldSpec::Kind kind, const QString &name, double x, double size) {
+            FieldSpec f;
+            f.kind = kind;
+            f.name = name;
+            f.rect = QRectF(x, 600, size, size);
+            f.background = QColor(255, 0, 0);
+            f.border = QColor(0, 0, 255);
+            return f;
+        };
+        const FieldSpec check = field(FieldSpec::Kind::CheckBox, u"C"_s, 100, 40);
+        const FieldSpec radio = field(FieldSpec::Kind::Radio, u"R"_s, 200, 40);
+        FieldSpec sign = field(FieldSpec::Kind::Signature, u"S"_s, 300, 40);
+        sign.rect.setWidth(120);
+        const FormWriter::Result r = FormWriter::addFields(makePlainPdf(), {check, radio, sign});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(r.pdf);
+        const QImage page = doc->page(0)->renderToImage(72, 72);
+        auto at = [&](const FieldSpec &f, double dx, double dy) {
+            return page.pixelColor(int(f.rect.left() + dx), int(792 - f.rect.bottom() + dy));
+        };
+        auto red = [](const QColor &c) {
+            return c.red() > 200 && c.green() < 60 && c.blue() < 60;
+        };
+        auto blue = [](const QColor &c) {
+            return c.blue() > 200 && c.red() < 60 && c.green() < 60;
+        };
+        // Off, so nothing is drawn over the middle: the background shows there.
+        QVERIFY(red(at(check, 20, 20)));
+        QVERIFY(red(at(check, 3, 3))); // a square: to its corners
+        QVERIFY(blue(at(check, 0, 20)));
+        QVERIFY(red(at(radio, 20, 20)));
+        QVERIFY(!red(at(radio, 3, 3))); // a circle: not in the corners
+        QVERIFY(blue(at(radio, 0, 20)));
+        QVERIFY(red(at(sign, 60, 20)));
+        QVERIFY(blue(at(sign, 0, 20)));
+
+        // With no colours, a signature field has no appearance to draw.
+        FieldSpec plain = sign;
+        plain.border = QColor();
+        plain.background = QColor();
+        const FormWriter::Result p = FormWriter::addFields(makePlainPdf(), {plain});
+        QPDF pdf;
+        pdf.processMemoryFile("t.pdf", p.pdf.constData(), size_t(p.pdf.size()));
+        QVERIFY(!pdf.getRoot().getKey("/AcroForm").getKey("/Fields").getArrayItem(0).hasKey("/AP"));
     }
 
     void listBoxMarksTheChoice()
