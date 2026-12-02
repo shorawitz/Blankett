@@ -7,6 +7,7 @@ find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test)
 # What Blankett writes, read back with Kachet's reader.
 ecm_add_tests(
     fieldscriptstest.cpp
+    fieldrenametest.cpp
     LINK_LIBRARIES blankettcore KF6::I18n Qt6::Test
 )
 

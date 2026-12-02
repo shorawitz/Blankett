@@ -4,6 +4,7 @@
 #include "pageview.h"
 
 #include "fielditem.h"
+#include "fieldrename.h"
 
 #include <KLocalizedString>
 
@@ -287,6 +288,50 @@ void PageView::removeSelected()
     for (FieldItem *f : std::as_const(selected))
         m_undo->push(new FieldCommand(this, f->id(), f->spec(), std::nullopt, QString()));
     m_undo->endMacro();
+}
+
+PageView::Renamed PageView::renameField(int id, const QString &name)
+{
+    Renamed result;
+    FieldItem *f = field(id);
+    if (!f || f->spec().name == name)
+        return result;
+    const QString oldName = f->spec().name;
+    const FieldRef origin = f->spec().origin;
+    const bool wholeGroup = f->spec().kind == FieldSpec::Kind::Radio && !origin.isNew();
+    auto isRenamed = [&](const FieldItem *other) {
+        if (other == f)
+            return true;
+        return wholeGroup && other->spec().kind == FieldSpec::Kind::Radio && other->spec().origin.field == origin.field
+            && other->spec().origin.fieldGen == origin.fieldGen;
+    };
+
+    const QList<FieldItem *> all = fields();
+    // A new radio button leaving its group leaves the others with the old name: the
+    // calculations still mean them.
+    bool oldNameLeft = false;
+    for (const FieldItem *other : all)
+        oldNameLeft = oldNameLeft || (!isRenamed(other) && other->spec().name == oldName);
+
+    m_undo->beginMacro(i18nc("@action undo", "Rename Field"));
+    for (FieldItem *item : all) {
+        FieldSpec s = item->spec();
+        if (isRenamed(item))
+            s.name = name;
+        if (!oldNameLeft && !s.customScripts && FieldRename::uses(s.calculation, oldName)) {
+            s.calculation = FieldRename::renamed(s.calculation, oldName, name);
+            if (!isRenamed(item))
+                ++result.calculations;
+        }
+        changeField(item->id(), s, QString());
+    }
+    m_undo->endMacro();
+
+    // Their own JavaScript, and fields Blankett can't change, are never rewritten.
+    result.unchecked = !oldNameLeft && !m_lockedNames.isEmpty();
+    for (const FieldItem *other : all)
+        result.unchecked = result.unchecked || (!oldNameLeft && other->spec().customScripts);
+    return result;
 }
 
 void PageView::applyState(int id, const std::optional<FieldSpec> &state)

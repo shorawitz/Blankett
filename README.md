@@ -37,6 +37,11 @@ set their properties and save.
   JavaScript is never rewritten: its format and calculation are kept and shown as such.
   Fields Blankett can't edit yet (buttons, a field shown in more than one place, lists
   with separate export values) are shown in grey and left exactly as they are.
+- **Renaming keeps totals adding up.** Renaming a field renames it in every calculation
+  that uses it, sums and formulas alike, in one undo step. A formula keeps its spacing,
+  and the new name is written as simplified field notation needs it (`Unit\ Qty`).
+  Fields with JavaScript of their own, and grey ones, aren't rewritten; Blankett says so
+  when they might still use the old name.
 - **Nothing half done.** A field that can't be added (a name already taken, a page that
   isn't there, a calculation that can't be read) stops the save with a message, and the
   file is left as it was. Signed PDFs are refused, since adding fields would break their
@@ -50,6 +55,7 @@ set their properties and save.
 | `src/core/formwriter` | qpdf | Adds new fields (widget annotations, appearances, the form's fonts `/Helv` and `/ZaDb`), changes the form's own fields in place key by key, removes and renames them, and keeps the calculation order (`/CO`) |
 | `src/core/formreader` | qpdf | Reads a form's own fields back as editable fields (or locked, with the reason), each remembering where it came from |
 | `src/core/textappearance`, `fontmetrics` | — | Draws text and list fields' appearances (alignment, automatic size, wrapping, comb, password, border and background), measuring the field's own font or a standard one; qpdf draws fonts it can't measure |
+| `src/core/fieldrename` | — | A renamed field in the calculations that use it, read the way Kachet's reader reads them |
 | `src/core/fieldscripts` | — | Writes the format, keystroke, validate and calculate JavaScript the way Acrobat does |
 | `src/core/fieldformat`, `fieldcalc` | — | Kachet's reader, copied as is: the tests read back everything Blankett writes with it |
 | `src/core/fieldspec.h` | — | One field as designed |

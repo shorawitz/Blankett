@@ -71,6 +71,15 @@ public:
     // Changes a field as one undo step (nothing if `spec` is the same).
     void changeField(int id, const FieldSpec &spec, const QString &undoText);
     void removeSelected();
+
+    struct Renamed {
+        int calculations = 0; // other fields whose calculation now uses the new name
+        bool unchecked = false; // fields Blankett can't read may still use the old name
+    };
+    // Renames field `id` as one undo step: a radio button of the form's own group renames
+    // the whole group, and calculations using the old name use the new one (once no field
+    // is left with the old name).
+    Renamed renameField(int id, const QString &name);
     // Draws a field of `kind` at its usual size, centred on a point of a page.
     int placeField(FieldSpec::Kind kind, int page, QPointF centre);
     int drawField(FieldSpec::Kind kind, int page, const QRectF &box);
