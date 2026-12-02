@@ -15,6 +15,7 @@
 
 #include <QFile>
 #include <QImage>
+#include <QRegularExpression>
 #include <QTest>
 
 using namespace Qt::StringLiterals;
@@ -124,6 +125,10 @@ private Q_SLOTS:
         lines.multiline = true;
         lines.fontSize = 10;
         add(lines, 540);
+        FieldSpec autoLines = textField(u"Several lines at an automatic size: the text gets smaller as it grows, so all of it stays inside the box."_s);
+        autoLines.rect = QRectF(320, 540, 140, 60);
+        autoLines.multiline = true;
+        add(autoLines, 540);
         FieldSpec list = textField(u"Green"_s);
         list.kind = FieldSpec::Kind::ListBox;
         list.rect.setHeight(50);
@@ -171,6 +176,54 @@ private Q_SLOTS:
         FieldSpec breaks = f;
         breaks.value = u"a\nb\nc"_s;
         QCOMPARE(draw(breaks).stream.count(" Tj"), 3);
+    }
+
+    // Several lines at an automatic size: 12 points while the text fits, smaller as it
+    // grows, so every line is inside the box.
+    void severalLinesAutomaticSize()
+    {
+        static const QRegularExpression sizeRe(u"/Helv ([0-9.]+) Tf"_s);
+        static const QRegularExpression tdRe(u"([0-9.]+) ([0-9.-]+) Td"_s);
+        auto sizeOf = [](const QByteArray &stream) {
+            return QString::fromLatin1(stream).contains(sizeRe) ? sizeRe.match(QString::fromLatin1(stream)).captured(1).toDouble() : 0.0;
+        };
+        // The lowest baseline less the font's descent: where the text ends, from the bottom.
+        auto bottomOf = [&](const QByteArray &stream) {
+            double lowest = 1e9;
+            auto it = tdRe.globalMatch(QString::fromLatin1(stream));
+            while (it.hasNext())
+                lowest = std::min(lowest, it.next().captured(2).toDouble());
+            return lowest - 0.207 * sizeOf(stream);
+        };
+
+        FieldSpec few = textField(u"A short note."_s);
+        few.rect = QRectF(100, 500, 200, 100);
+        few.multiline = true;
+        const Drawn small = draw(few);
+        QCOMPARE(sizeOf(small.stream), 12.0);
+
+        FieldSpec many = few;
+        many.rect = QRectF(100, 500, 120, 60);
+        many.value = u"one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"_s;
+        const Drawn d = draw(many);
+        const double size = sizeOf(d.stream);
+        QVERIFY2(size < 12 && size >= 4, qPrintable(QString::number(size)));
+        QVERIFY2(bottomOf(d.stream) >= 0, qPrintable(QString::fromLatin1(d.stream)));
+        QVERIFY(d.stream.contains("twenty) Tj"));
+        // As large as fits, not the smallest that does.
+        QVERIFY2(size > 6, qPrintable(QString::number(size)));
+
+        // A multi-line field only one line high: smaller than 12 points, inside the box.
+        FieldSpec low = few;
+        low.rect = QRectF(100, 500, 200, 12);
+        const Drawn l = draw(low);
+        QVERIFY2(sizeOf(l.stream) < 12, qPrintable(QString::fromLatin1(l.stream)));
+        QVERIFY2(bottomOf(l.stream) >= 0, qPrintable(QString::fromLatin1(l.stream)));
+
+        // Far too much text for the box: the smallest size, clipped.
+        FieldSpec flood = many;
+        flood.value = many.value.repeated(20);
+        QCOMPARE(sizeOf(draw(flood).stream), 4.0);
     }
 
     void oneCharacterPerBox()

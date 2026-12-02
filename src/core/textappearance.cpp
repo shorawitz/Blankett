@@ -6,6 +6,7 @@
 #include <QList>
 
 #include <algorithm>
+#include <cmath>
 
 namespace TextAppearance
 {
@@ -14,6 +15,7 @@ namespace
 constexpr double Padding = 2;     // between the border and the text, as Acrobat leaves
 constexpr double Leading = 1.15;  // line height, in font sizes
 constexpr double MinimumSize = 4; // automatic sizes never go smaller
+// A list's automatic size, and the most an automatic size on several lines grows to.
 constexpr double MultilineAutoSize = 12;
 // An automatic size is the field's inside height over this, as pdf.js does to match
 // Acrobat: room above and below the letters, not letters filling the box.
@@ -90,6 +92,20 @@ double alignedX(FieldSpec::Align align, double left, double right, double textWi
     }
     return left;
 }
+
+// The automatic size of text on several lines: the largest, to a tenth of a point and
+// no more than 12, at which the wrapped text fits in `height`; never below the smallest.
+double multilineSize(const QString &text, const FontMetrics::Font &font, double height, double width)
+{
+    if (height <= 0 || width <= 0)
+        return MinimumSize;
+    for (int tenths = int(MultilineAutoSize * 10); tenths > int(MinimumSize * 10); --tenths) {
+        const double size = tenths / 10.0;
+        if (wrap(text, font, size, width).size() * size * Leading <= height)
+            return size;
+    }
+    return MinimumSize;
+}
 } // namespace
 
 QByteArray content(const Input &in, const FontMetrics::Font &font)
@@ -147,7 +163,7 @@ QByteArray content(const Input &in, const FontMetrics::Font &font)
     }
 
     if (in.multiline) {
-        const double size = in.fontSize > 0 ? in.fontSize : MultilineAutoSize;
+        const double size = in.fontSize > 0 ? in.fontSize : multilineSize(text, font, h - 2 * bw - 2 * Padding, right - left);
         const QList<QByteArray> lines = wrap(text, font, size, right - left);
         double baseline = h - bw - Padding - font.ascent * size;
         for (const QByteArray &line : lines) {
