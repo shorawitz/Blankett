@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 David Christensen
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include "fieldspec.h"
+
+#include <QGraphicsView>
+#include <QHash>
+#include <QList>
+#include <QSet>
+#include <QTimer>
+
+#include <memory>
+#include <optional>
+
+namespace Poppler
+{
+class Document;
+}
+class FieldItem;
+class QGraphicsPixmapItem;
+class QGraphicsRectItem;
+class QUndoStack;
+
+// Shows the PDF's pages one under the other, with the fields being designed on top.
+// Scene units are points; each page's items are in points on the page as shown (origin
+// top left, y down), the way the field specs hold them until saving.
+//
+// The pages are only drawn on screen (Poppler); nothing here changes the PDF.
+class PageView : public QGraphicsView
+{
+    Q_OBJECT
+public:
+    explicit PageView(QWidget *parent = nullptr);
+    ~PageView() override;
+
+    bool load(const QByteArray &pdf, QString *error);
+    void clear();
+    bool isEmpty() const { return m_pages.isEmpty(); }
+    int pageCount() const { return int(m_pages.size()); }
+    QSizeF pageSize(int page) const;
+    // Where a point of a page (in points, as shown) is in the view's widget, for tests.
+    QPoint viewPosOf(int page, QPointF pagePos) const;
+
+    // The kind of field the next drag (or click) on a page draws; nothing for selecting.
+    void setTool(std::optional<FieldSpec::Kind> kind);
+    std::optional<FieldSpec::Kind> tool() const { return m_tool; }
+
+    // The designed fields, in the order they were added (which is also the order
+    // calculated fields are worked out in).
+    QList<FieldItem *> fields() const;
+    FieldItem *field(int id) const { return m_fields.value(id); }
+    // The one selected field, if exactly one is.
+    FieldItem *selectedField() const;
+    void selectField(int id);
+
+    // Adds a field as one undo step; its id.
+    int addField(const FieldSpec &spec, const QString &undoText);
+    // Changes a field as one undo step (nothing if `spec` is the same).
+    void changeField(int id, const FieldSpec &spec, const QString &undoText);
+    void removeSelected();
+    // Draws a field of `kind` at its usual size, centred on a point of a page.
+    int placeField(FieldSpec::Kind kind, int page, QPointF centre);
+    int drawField(FieldSpec::Kind kind, int page, const QRectF &box);
+
+    // Names the PDF's own fields already use; designed fields can't take them.
+    QSet<QString> existingFieldNames() const { return m_existingNames; }
+    // Whether `name` can be given to field `id` (another field of the same name is only
+    // fine when both are radio buttons: they make one group).
+    bool nameAvailable(const QString &name, int id, FieldSpec::Kind kind) const;
+    // A free name for a new field, the way Acrobat names them: Text1, Check Box2...
+    QString newName(FieldSpec::Kind kind) const;
+    static QSizeF usualSize(FieldSpec::Kind kind);
+
+    QUndoStack *undoStack() const { return m_undo; }
+
+    qreal zoom() const { return m_zoom; }
+    void setZoom(qreal zoom);
+    void zoomIn();
+    void zoomOut();
+    void fitWidth();
+
+    // For the undo commands: puts field `id` in `state`, or removes it if nothing.
+    void applyState(int id, const std::optional<FieldSpec> &state);
+
+Q_SIGNALS:
+    void modified();
+    // The selection changed, or the selected field did: show its properties again.
+    void selectedFieldChanged();
+    void toolChanged();
+    void zoomChanged(qreal zoom);
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+
+private:
+    void layoutPages();
+    // Renders the pages on and near the screen at the current zoom, and frees pictures of
+    // pages far away, so long documents stay light.
+    void renderPages();
+    void showExistingFields();
+    int pageAt(QPointF scenePos, QPointF *pagePos) const;
+    void nudgeSelected(QPointF delta);
+
+    std::unique_ptr<Poppler::Document> m_document;
+    QList<QGraphicsRectItem *> m_pages;
+    QList<QGraphicsPixmapItem *> m_pictures;
+    QList<qreal> m_renderedScale; // per page: device pixels per point, 0 = none
+    QHash<int, FieldItem *> m_fields;
+    int m_nextId = 1;
+    QSet<QString> m_existingNames;
+    std::optional<FieldSpec::Kind> m_tool;
+    QGraphicsRectItem *m_rubberBand = nullptr;
+    int m_rubberPage = -1;
+    QPointF m_rubberStart;
+    qreal m_zoom = 1.0;
+    bool m_fitWidth = true; // follow the window's width until zoomed by hand
+    QTimer m_renderTimer;
+    QUndoStack *m_undo;
+};

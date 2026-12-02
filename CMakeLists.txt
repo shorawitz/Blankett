@@ -15,11 +15,17 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 include(FeatureSummary)
 
-find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core Gui)
-find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS I18n)
+find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core Gui Widgets)
+find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS
+    ConfigWidgets
+    CoreAddons
+    I18n
+    WidgetsAddons
+    XmlGui
+)
 
 find_package(PkgConfig REQUIRED)
-# qpdf writes the fields into the file; Poppler (tests now, the page view later) draws pages.
+# qpdf writes the fields into the file; Poppler draws the pages on screen.
 pkg_check_modules(QPDF REQUIRED IMPORTED_TARGET libqpdf>=11.2)
 pkg_check_modules(POPPLER_QT6 REQUIRED IMPORTED_TARGET poppler-qt6)
 
@@ -27,5 +33,11 @@ add_subdirectory(src)
 if(BUILD_TESTING)
     add_subdirectory(autotests)
 endif()
+
+install(FILES io.github.shorawitz.Blankett.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+install(FILES io.github.shorawitz.Blankett.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
+
+include(ECMInstallIcons)
+ecm_install_icons(ICONS icons/sc-apps-io.github.shorawitz.Blankett.svg DESTINATION ${KDE_INSTALL_ICONDIR})
 
 feature_summary(WHAT ALL INCLUDE_QUIET_PACKAGES FATAL_ON_MISSING_REQUIRED_PACKAGES)

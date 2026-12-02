@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 David Christensen -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- A page with fill-in boxes and a tick: a form waiting to be filled in. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <path d="M14 4h26l12 12v44H14z" fill="#fcfcfc" stroke="#7f8c8d" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M40 4v12h12" fill="#eff0f1" stroke="#7f8c8d" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="20" y="22" width="26" height="7" rx="1" fill="#3daee9" fill-opacity="0.25" stroke="#3daee9" stroke-width="1.5"/>
+  <rect x="20" y="34" width="26" height="7" rx="1" fill="#3daee9" fill-opacity="0.25" stroke="#3daee9" stroke-width="1.5"/>
+  <rect x="20" y="46" width="8" height="8" rx="1" fill="#3daee9" fill-opacity="0.25" stroke="#3daee9" stroke-width="1.5"/>
+  <path d="M21.5 50l2.2 2.4 3.6-5" fill="none" stroke="#232629" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 52h14" stroke="#7f8c8d" stroke-width="1.5" stroke-linecap="round"/>
+</svg>
