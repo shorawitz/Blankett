@@ -13,7 +13,9 @@
 #include <QGraphicsScene>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QScrollBar>
+#include <QStyleOptionGraphicsItem>
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QWheelEvent>
@@ -103,6 +105,7 @@ PageView::PageView(QWidget *parent)
     m_renderTimer.setInterval(30);
     connect(&m_renderTimer, &QTimer::timeout, this, &PageView::renderPages);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, &m_renderTimer, qOverload<>(&QTimer::start));
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &PageView::updateCurrentPage);
     connect(scene(), &QGraphicsScene::selectionChanged, this, &PageView::selectedFieldChanged);
     connect(m_undo, &QUndoStack::indexChanged, this, &PageView::modified);
 }
@@ -147,6 +150,8 @@ bool PageView::load(const QByteArray &pdf, QString *error)
     m_fitWidth = true;
     fitWidth();
     verticalScrollBar()->setValue(verticalScrollBar()->minimum()); // a new document starts at its first page
+    Q_EMIT pagesChanged();
+    updateCurrentPage();
     return true;
 }
 
@@ -164,6 +169,9 @@ void PageView::clear()
     m_renderedScale.clear();
     m_document.reset();
     m_nextId = 1;
+    m_currentPage = -1;
+    m_thumbnailBase.clear();
+    Q_EMIT pagesChanged();
     Q_EMIT selectedFieldChanged();
 }
 
@@ -201,6 +209,7 @@ void PageView::setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &l
                     f->setVisible(false);
         }
         std::fill(m_renderedScale.begin(), m_renderedScale.end(), 0);
+        m_thumbnailBase.clear();
         m_renderTimer.start();
     }
     for (const LockedBox &l : locked) {
@@ -643,6 +652,71 @@ void PageView::keyPressEvent(QKeyEvent *event)
     QGraphicsView::keyPressEvent(event);
 }
 
+void PageView::updateCurrentPage()
+{
+    if (m_pages.isEmpty())
+        return;
+    // The page under a point a third of the way down the window; between pages, the next.
+    const QPointF probe = mapToScene(QPoint(viewport()->width() / 2, viewport()->height() / 3));
+    int page = int(m_pages.size()) - 1;
+    for (qsizetype i = 0; i < m_pages.size(); ++i) {
+        if (probe.y() < m_pages.at(i)->sceneBoundingRect().bottom()) {
+            page = int(i);
+            break;
+        }
+    }
+    if (page != m_currentPage) {
+        m_currentPage = page;
+        Q_EMIT currentPageChanged(page);
+    }
+}
+
+void PageView::goToPage(int page)
+{
+    if (page < 0 || page >= m_pages.size())
+        return;
+    // The page's top edge, and a little of the gap above it, at the top of the window.
+    const QPoint top = mapFromScene(m_pages.at(page)->scenePos() - QPointF(0, PageGap / 2));
+    verticalScrollBar()->setValue(verticalScrollBar()->value() + top.y());
+    renderPages();
+    if (page != m_currentPage) {
+        m_currentPage = page;
+        Q_EMIT currentPageChanged(page);
+    }
+}
+
+QImage PageView::thumbnail(int page, int width) const
+{
+    if (!m_document || page < 0 || page >= m_pages.size() || width <= 0)
+        return {};
+    if (width != m_thumbnailWidth) {
+        m_thumbnailBase.clear();
+        m_thumbnailWidth = width;
+    }
+    const QRectF area = m_pages.at(page)->rect();
+    const qreal scale = width / area.width();
+    QImage base = m_thumbnailBase.value(page);
+    if (base.isNull()) {
+        const std::unique_ptr<Poppler::Page> p = m_document->page(page);
+        if (!p)
+            return {};
+        base = p->renderToImage(72.0 * scale, 72.0 * scale).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        m_thumbnailBase.insert(page, base);
+    }
+    // The fields on it, painted from their items as on the page.
+    QImage image = base.copy();
+    QPainter painter(&image);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+    const QStyleOptionGraphicsItem plain;
+    for (QGraphicsItem *child : m_pages.at(page)->childItems()) {
+        if (!child->isVisible() || child == m_pictures.at(page))
+            continue;
+        painter.setTransform(child->itemTransform(m_pages.at(page)) * QTransform::fromScale(scale, scale));
+        child->paint(&painter, &plain, nullptr);
+    }
+    return image;
+}
+
 QImage PageView::pagePicture(int page) const
 {
     return page >= 0 && page < m_pictures.size() ? m_pictures.at(page)->pixmap().toImage() : QImage();
@@ -699,4 +773,5 @@ void PageView::resizeEvent(QResizeEvent *event)
     if (m_fitWidth && !isEmpty())
         fitWidth();
     m_renderTimer.start();
+    updateCurrentPage();
 }

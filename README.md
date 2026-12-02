@@ -76,7 +76,8 @@ ctest --test-dir build   # tests (always off-screen)
 ## Using it
 
 1. **File > Open** a PDF: a printed form, or one with fields already, which you can
-   change like new ones.
+   change like new ones. The **Pages** panel on the left (F9) shows every page with its
+   fields; click one to go there.
 2. Pick a kind of field in the toolbar, then drag a box on the page, or click for the
    usual size. Drag a field to move it, its corner to resize it; arrow keys nudge it
    (Shift for 10 points).

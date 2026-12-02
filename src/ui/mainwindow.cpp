@@ -10,6 +10,7 @@
 #include "pageview.h"
 #include "pdfpages.h"
 #include "propertiespanel.h"
+#include "thumbnailpanel.h"
 
 #include <KActionCollection>
 #include <KLocalizedString>
@@ -40,9 +41,22 @@ MainWindow::MainWindow(QWidget *parent)
     dock->setMinimumWidth(280);
     addDockWidget(Qt::RightDockWidgetArea, dock);
 
+    // The Pages panel, on the left as in Kachet; F9 shows and hides it.
+    auto *pages = new QDockWidget(i18nc("@title:window", "Pages"), this);
+    pages->setObjectName(u"pagesPanel"_s);
+    m_pages = new ThumbnailPanel(m_view, pages);
+    pages->setWidget(m_pages);
+    pages->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    addDockWidget(Qt::LeftDockWidgetArea, pages);
+
     setupActions();
     setupGUI(Default, u"blankettui.rc"_s);
     actionCollection()->addAction(u"show_properties"_s, dock->toggleViewAction());
+    QAction *showPages = pages->toggleViewAction();
+    showPages->setText(i18nc("@action", "Show Pages Panel"));
+    showPages->setIcon(QIcon::fromTheme(u"view-preview"_s));
+    actionCollection()->addAction(u"show_pages"_s, showPages);
+    actionCollection()->setDefaultShortcut(showPages, QKeySequence(Qt::Key_F9));
 
     connect(m_view->undoStack(), &QUndoStack::cleanChanged, this, &MainWindow::updateTitle);
     connect(m_view, &PageView::selectedFieldChanged, this, &MainWindow::updateActions);
