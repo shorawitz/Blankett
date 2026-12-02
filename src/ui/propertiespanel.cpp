@@ -22,6 +22,7 @@
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QUndoStack>
 #include <QVBoxLayout>
 
 using namespace Qt::StringLiterals;
@@ -118,7 +119,11 @@ PropertiesPanel::PropertiesPanel(PageView *view, QWidget *parent)
     general->addRow(QString(), m_readOnly);
     layout->addLayout(general);
 
+    m_customNote = new QLabel(i18nc("@info", "This field has JavaScript of its own for its format, check or calculation. "
+                                             "Blankett keeps it exactly as it is, so those settings can’t be changed here."));
+    m_customNote->setWordWrap(true);
     layout->addWidget(buildText());
+    layout->addWidget(m_customNote);
     layout->addWidget(buildFormat());
     layout->addWidget(buildCalculation());
     layout->addWidget(buildChoice());
@@ -365,7 +370,7 @@ void PropertiesPanel::fillCalculationFields(const FieldSpec &spec)
     for (const FieldItem *f : m_view->fields())
         if (f->id() != m_id && f->spec().kind == FieldSpec::Kind::Text && !names.contains(f->spec().name))
             names << f->spec().name;
-    QStringList existing = m_view->existingFieldNames().values();
+    QStringList existing = m_view->lockedFieldNames().values();
     existing.sort();
     for (const QString &n : std::as_const(existing))
         if (!names.contains(n))
@@ -397,6 +402,9 @@ void PropertiesPanel::load(const FieldSpec &spec)
     m_textBox->setVisible(spec.kind == Kind::Text);
     m_formatBox->setVisible(spec.kind == Kind::Text);
     m_calculationBox->setVisible(spec.kind == Kind::Text);
+    m_formatBox->setEnabled(!spec.customScripts);
+    m_calculationBox->setEnabled(!spec.customScripts);
+    m_customNote->setVisible(spec.kind == Kind::Text && spec.customScripts);
     m_choiceBox->setVisible(spec.kind == Kind::ComboBox || spec.kind == Kind::ListBox);
     m_buttonBox->setVisible(spec.kind == Kind::CheckBox || spec.kind == Kind::Radio);
 
@@ -597,7 +605,18 @@ void PropertiesPanel::commitName()
         return;
     }
     m_message->animatedHide();
-    FieldSpec s = f->spec();
-    s.name = name;
-    m_view->changeField(m_id, s, i18nc("@action undo", "Rename Field"));
+    // A radio button of the form's own group renames the whole group: a group has one name.
+    QList<FieldItem *> renamed{f};
+    if (f->spec().kind == FieldSpec::Kind::Radio && !f->spec().origin.isNew())
+        for (FieldItem *other : m_view->fields())
+            if (other != f && other->spec().kind == FieldSpec::Kind::Radio && other->spec().origin.field == f->spec().origin.field
+                && other->spec().origin.fieldGen == f->spec().origin.fieldGen)
+                renamed << other;
+    m_view->undoStack()->beginMacro(i18nc("@action undo", "Rename Field"));
+    for (FieldItem *item : std::as_const(renamed)) {
+        FieldSpec s = item->spec();
+        s.name = name;
+        m_view->changeField(item->id(), s, QString());
+    }
+    m_view->undoStack()->endMacro();
 }

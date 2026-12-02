@@ -69,6 +69,7 @@ private:
     QStackedWidget *m_stack;
     KMessageWidget *m_message;
     QLabel *m_kind;
+    QLabel *m_customNote;
     QLineEdit *m_name;
     QLineEdit *m_tooltip;
     QCheckBox *m_required;

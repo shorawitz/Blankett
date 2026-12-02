@@ -106,6 +106,10 @@ bool PageView::load(const QByteArray &pdf, QString *error)
     m_document = std::move(doc);
     m_document->setRenderHint(Poppler::Document::Antialiasing);
     m_document->setRenderHint(Poppler::Document::TextAntialiasing);
+    // The form's fields are drawn as items on top, where they can move; drawn into the
+    // page too, they would leave a copy behind. (Other annotations are hidden on screen
+    // only: they stay in the file.)
+    m_document->setRenderHint(Poppler::Document::HideAnnotations);
     for (int i = 0; i < m_document->numPages(); ++i) {
         std::unique_ptr<Poppler::Page> page = m_document->page(i);
         const QSizeF size = page ? page->pageSizeF() : QSizeF(612, 792);
@@ -120,7 +124,6 @@ bool PageView::load(const QByteArray &pdf, QString *error)
         m_renderedScale << 0;
     }
     layoutPages();
-    showExistingFields();
     m_fitWidth = true;
     fitWidth();
     return true;
@@ -132,7 +135,7 @@ void PageView::clear()
     m_undo->clear();
     m_rubberBand = nullptr;
     m_fields.clear();
-    m_existingNames.clear();
+    m_lockedNames.clear();
     scene()->clear();
     m_pages.clear();
     m_pictures.clear();
@@ -152,26 +155,19 @@ QPoint PageView::viewPosOf(int page, QPointF pagePos) const
     return page >= 0 && page < m_pages.size() ? mapFromScene(m_pages.at(page)->mapToScene(pagePos)) : QPoint();
 }
 
-// The form's own fields: shown in grey so new ones don't land on them, and their names
-// kept so new ones don't take them. They can't be changed here yet.
-void PageView::showExistingFields()
+void PageView::setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &locked)
 {
-    for (int i = 0; i < m_pages.size(); ++i) {
-        std::unique_ptr<Poppler::Page> page = m_document->page(i);
-        if (!page)
+    for (const FieldSpec &f : fields)
+        applyState(m_nextId++, f);
+    for (const LockedBox &l : locked) {
+        m_lockedNames.insert(l.name);
+        if (l.page < 0 || l.page >= m_pages.size())
             continue;
-        const QSizeF size = pageSize(i);
-        for (const std::unique_ptr<Poppler::FormField> &f : page->formFields()) {
-            m_existingNames.insert(f->fullyQualifiedName());
-            // On a turned page Poppler gives the box flipped (negative width or height).
-            const QRectF r = f->rect().normalized();
-            auto *item = new QGraphicsRectItem(QRectF(r.left() * size.width(), r.top() * size.height(), r.width() * size.width(), r.height() * size.height()),
-                                               m_pages.at(i));
-            item->setPen(QPen(QColor(127, 140, 141), 0, Qt::DashLine));
-            item->setBrush(QColor(127, 140, 141, 40));
-            item->setToolTip(i18nc("@info:tooltip", "%1 (already in the form)", f->fullyQualifiedName()));
-            item->setZValue(5);
-        }
+        auto *item = new QGraphicsRectItem(l.rect, m_pages.at(l.page));
+        item->setPen(QPen(QColor(127, 140, 141), 0, Qt::DashLine));
+        item->setBrush(QColor(127, 140, 141, 40));
+        item->setToolTip(i18nc("@info:tooltip field name: why it can't be changed", "%1: %2", l.name, l.reason));
+        item->setZValue(5);
     }
 }
 
@@ -362,7 +358,7 @@ QString PageView::newName(FieldSpec::Kind kind) const
     // Field names aren't translated: they are what the form's scripts refer to.
     for (int n = 1;; ++n) {
         const QString name = stem + QString::number(n);
-        bool taken = m_existingNames.contains(name);
+        bool taken = m_lockedNames.contains(name);
         for (const FieldItem *f : std::as_const(m_fields))
             taken = taken || f->spec().name == name;
         if (!taken)
@@ -378,7 +374,7 @@ bool PageView::nameAvailable(const QString &name, int id, FieldSpec::Kind kind) 
     auto clashes = [&](const QString &other) {
         return other.startsWith(name + u'.') || name.startsWith(other + u'.');
     };
-    for (const QString &existing : m_existingNames)
+    for (const QString &existing : m_lockedNames)
         if (existing == name || clashes(existing))
             return false;
     for (const FieldItem *f : std::as_const(m_fields)) {

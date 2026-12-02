@@ -3,7 +3,9 @@
 
 #include "formwriter.h"
 
+#include "fieldflags.h"
 #include "fieldscripts.h"
+#include "formreader.h"
 #include "qpdfbytes.h"
 
 #include <KLocalizedString>
@@ -15,6 +17,10 @@
 #include <qpdf/QPDFPageDocumentHelper.hh>
 
 #include <QLocale>
+#include <QRegularExpression>
+
+#include <QHash>
+#include <QSet>
 
 #include <algorithm>
 
@@ -24,23 +30,8 @@ namespace FormWriter
 {
 namespace
 {
-// Field flags (PDF 32000-1:2008, tables 221, 226, 228 and 230).
-enum : int {
-    ReadOnly = 1 << 0,
-    Required = 1 << 1,
-    NoExport = 1 << 2,
-    Multiline = 1 << 12,
-    Password = 1 << 13,
-    NoToggleToOff = 1 << 14,
-    RadioFlag = 1 << 15,
-    Combo = 1 << 17,
-    Edit = 1 << 18,
-    Sort = 1 << 19,
-    MultiSelect = 1 << 21,
-    DoNotScroll = 1 << 23,
-    Comb = 1 << 24,
-    CommitOnSelChange = 1 << 26,
-};
+using namespace FieldFlags;
+constexpr int RadioFlag = FieldFlags::Radio;
 constexpr int PrintFlag = 4; // annotation flag: printed with the page
 
 QPDFObjectHandle name(const char *n)
@@ -107,6 +98,53 @@ QPDFObjectHandle ensureFonts(QPDF &pdf, QPDFObjectHandle acroForm)
     return fonts;
 }
 
+// Takes every reference to `item` out of `array` (nothing if it isn't an array).
+void removeFrom(QPDFObjectHandle array, const QPDFObjectHandle &item)
+{
+    if (!array.isArray())
+        return;
+    for (int i = array.getArrayNItems() - 1; i >= 0; --i)
+        if (array.getArrayItem(i).getObjGen() == item.getObjGen())
+            array.eraseItem(i);
+}
+
+// Boxes come back from the window through two coordinate changes; a hundredth of a
+// point is no change.
+bool sameRect(const QRectF &a, const QRectF &b)
+{
+    return std::abs(a.left() - b.left()) < 0.01 && std::abs(a.top() - b.top()) < 0.01 && std::abs(a.right() - b.right()) < 0.01
+        && std::abs(a.bottom() - b.bottom()) < 0.01;
+}
+
+bool sameRule(const FieldFormat::Rule &a, const FieldFormat::Rule &b)
+{
+    return std::tie(a.kind, a.decimals, a.separatorStyle, a.negativeStyle, a.currency, a.currencyFirst, a.pattern, a.special, a.mask, a.minimum, a.maximum)
+        == std::tie(b.kind, b.decimals, b.separatorStyle, b.negativeStyle, b.currency, b.currencyFirst, b.pattern, b.special, b.mask, b.minimum, b.maximum);
+}
+
+bool sameCalculation(const FieldCalc::Calculation &a, const FieldCalc::Calculation &b)
+{
+    return std::tie(a.kind, a.operation, a.fields, a.expression) == std::tie(b.kind, b.operation, b.fields, b.expression);
+}
+
+// The field's /DA (its own, or the form's) with the font size changed, the font and
+// colour kept.
+QString withFontSize(QPDFObjectHandle field, double size)
+{
+    QPDFObjectHandle da;
+    for (QPDFObjectHandle node = field; node.isDictionary() && da.isNull(); node = node.getKey("/Parent"))
+        if (node.getKey("/DA").isString())
+            da = node.getKey("/DA");
+    QString s = da.isString() ? QString::fromStdString(da.getUTF8Value()) : u"/Helv 0 Tf 0 g"_s;
+    static const QRegularExpression tf(u"([0-9.]+)(\\s+Tf)"_s);
+    const QString number = QLocale::c().toString(size, 'g', 6);
+    if (tf.match(s).hasMatch())
+        s.replace(tf, number + u"\\2"_s);
+    else
+        s = u"/Helv %1 Tf "_s.arg(number) + s;
+    return s;
+}
+
 // Whether any signature field holds a signature: walks the whole field tree, since a
 // signature field need not have a widget.
 bool isSigned(QPDFObjectHandle kids, bool parentIsSig = false, int depth = 0)
@@ -133,11 +171,6 @@ QPDFObjectHandle findIn(QPDFObjectHandle kids, const QString &part)
             return k;
     return QPDFObjectHandle::newNull();
 }
-
-struct Placed {
-    QPDFObjectHandle field;  // the terminal field
-    QPDFObjectHandle widget; // its widget for this spec (the field itself, or a kid)
-};
 
 class Writer
 {
@@ -189,9 +222,25 @@ public:
             addRadioButton(existing, f);
             return {};
         }
+        QPDFObjectHandle field = makeField(f, f.name.split(u'.').constLast());
+        if (const QString problem = place(field, f.name); !problem.isEmpty())
+            return problem;
+        if (f.kind == FieldSpec::Kind::Radio)
+            addRadioButton(field, f);
+        else
+            placeWidget(field, f);
+        if (f.kind == FieldSpec::Kind::Text && f.calculation.kind != FieldCalc::Calculation::Kind::None)
+            m_calculated.push_back(field);
+        return {};
+    }
+
+    // Puts `field` into the tree as `fullName`: its /T is the last part, and the parents
+    // are found or made. A problem if a part is already a field.
+    QString place(QPDFObjectHandle field, const QString &fullName)
+    {
         QPDFObjectHandle parent = QPDFObjectHandle::newNull();
         QPDFObjectHandle kids = m_acroForm.getKey("/Fields");
-        const QStringList parts = f.name.split(u'.');
+        const QStringList parts = fullName.split(u'.');
         for (qsizetype i = 0; i + 1 < parts.size(); ++i) {
             QPDFObjectHandle node = findIn(kids, parts.at(i));
             if (node.isNull()) {
@@ -200,23 +249,229 @@ public:
                     node.replaceKey("/Parent", parent);
                 kids.appendItem(node);
             } else if (!node.getKey("/Kids").isArray() || node.hasKey("/FT") || node.getKey("/Subtype").isNameAndEquals("/Widget")) {
-                return i18nc("@info", "“%1” is already a field, so it can’t also hold “%2”.", parts.mid(0, i + 1).join(u'.'), f.name);
+                return i18nc("@info", "“%1” is already a field, so it can’t also hold “%2”.", parts.mid(0, i + 1).join(u'.'), fullName);
             }
             parent = node;
             kids = node.getKey("/Kids");
         }
-
-        QPDFObjectHandle field = makeField(f, parts.constLast());
-        if (!parent.isNull())
+        field.replaceKey("/T", text(parts.constLast()));
+        if (parent.isNull())
+            field.removeKey("/Parent");
+        else
             field.replaceKey("/Parent", parent);
         kids.appendItem(field);
-        if (f.kind == FieldSpec::Kind::Radio)
-            addRadioButton(field, f);
-        else
-            placeWidget(field, f);
-        if (f.kind == FieldSpec::Kind::Text && f.calculation.kind != FieldCalc::Calculation::Kind::None)
-            m_calculated.push_back(field);
         return {};
+    }
+
+    // Puts a detached field back under its new name; a problem if that name is taken.
+    QString rename(QPDFObjectHandle field, const QString &fullName)
+    {
+        if (!find(fullName).isNull())
+            return i18nc("@info", "There is already a field called “%1”.", fullName);
+        return place(field, fullName);
+    }
+
+    // Takes a field out of the tree (its parent's /Kids, or the form's /Fields), and any
+    // parent left with nothing in it.
+    void detach(QPDFObjectHandle field)
+    {
+        QPDFObjectHandle parent = field.getKey("/Parent");
+        // What the field took from its parents (its type, flags, value, font) becomes its
+        // own, so it is the same field wherever it goes.
+        for (const char *key : {"/FT", "/Ff", "/V", "/DV", "/DA", "/Q", "/MaxLen"}) {
+            if (field.hasKey(key))
+                continue;
+            for (QPDFObjectHandle up = parent; up.isDictionary(); up = up.getKey("/Parent"))
+                if (up.hasKey(key)) {
+                    field.replaceKey(key, up.getKey(key));
+                    break;
+                }
+        }
+        removeFrom(parent.isDictionary() ? parent.getKey("/Kids") : m_acroForm.getKey("/Fields"), field);
+        field.removeKey("/Parent");
+        while (parent.isDictionary() && !parent.hasKey("/FT") && parent.getKey("/Kids").isArray() && parent.getKey("/Kids").getArrayNItems() == 0) {
+            QPDFObjectHandle up = parent.getKey("/Parent");
+            removeFrom(up.isDictionary() ? up.getKey("/Kids") : m_acroForm.getKey("/Fields"), parent);
+            parent = up;
+        }
+    }
+
+    // Removes a widget from its page; the field goes too when it has no widget left.
+    void removeWidget(QPDFObjectHandle field, QPDFObjectHandle widget, const FieldSpec &old)
+    {
+        for (QPDFPageObjectHelper &page : m_pages)
+            removeFrom(page.getObjectHandle().getKey("/Annots"), widget);
+        bool fieldGone = widget.getObjGen() == field.getObjGen();
+        if (!fieldGone) {
+            removeFrom(field.getKey("/Kids"), widget);
+            fieldGone = !field.getKey("/Kids").isArray() || field.getKey("/Kids").getArrayNItems() == 0;
+            // A radio group whose chosen button goes is left with none chosen.
+            if (!fieldGone && old.kind == FieldSpec::Kind::Radio && field.getKey("/V").isName()
+                && field.getKey("/V").getName() == "/" + old.exportValue.toStdString())
+                field.replaceKey("/V", name("/Off"));
+        }
+        if (fieldGone) {
+            detach(field);
+            removeFrom(m_acroForm.getKey("/CO"), field);
+        }
+    }
+
+    // Changes a field read from the PDF to `s`, in place: only what differs from `old` is
+    // written, so whatever Blankett doesn't model (actions, rotation, its look) stays.
+    // The name is changed separately (renaming moves the field in the tree).
+    void update(QPDFObjectHandle field, QPDFObjectHandle widget, const FieldSpec &old, const FieldSpec &s)
+    {
+        using Kind = FieldSpec::Kind;
+        bool redraw = false;
+        if (!sameRect(s.rect, old.rect)) {
+            widget.replaceKey("/Rect", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(s.rect.left(), s.rect.top(), s.rect.right(), s.rect.bottom())));
+            // Check marks are scaled to the new box by readers; text is drawn again.
+            redraw = true;
+        }
+        if (s.tooltip != old.tooltip) {
+            if (s.tooltip.isEmpty())
+                field.removeKey("/TU");
+            else
+                field.replaceKey("/TU", text(s.tooltip));
+        }
+
+        // Only the flags Blankett sets change; the rest are kept.
+        int mask = ReadOnly | Required | NoExport;
+        int flags = (s.readOnly ? ReadOnly : 0) | (s.required ? Required : 0) | (s.noExport ? NoExport : 0);
+        if (s.kind == Kind::Text) {
+            mask |= Multiline | Password | DoNotScroll | Comb;
+            flags |= (s.multiline ? Multiline : 0) | (s.password ? Password : 0) | (s.doNotScroll ? DoNotScroll : 0) | (s.comb ? Comb : 0);
+        } else if (s.kind == Kind::ComboBox || s.kind == Kind::ListBox) {
+            mask |= Edit | Sort | MultiSelect;
+            flags |= (s.editable ? Edit : 0) | (s.sorted ? Sort : 0) | (s.multiSelect ? MultiSelect : 0);
+        }
+        const QPDFObjectHandle ffObject = field.getKey("/Ff");
+        const int before = ffObject.isInteger() ? int(ffObject.getIntValue()) : 0;
+        if (((before & mask) != flags) && (s.readOnly != old.readOnly || s.required != old.required || s.noExport != old.noExport || s.multiline != old.multiline
+                                           || s.password != old.password || s.doNotScroll != old.doNotScroll || s.comb != old.comb || s.editable != old.editable
+                                           || s.sorted != old.sorted || s.multiSelect != old.multiSelect)) {
+            field.replaceKey("/Ff", QPDFObjectHandle::newInteger((before & ~mask) | flags));
+            redraw = true;
+        }
+
+        if (s.kind == Kind::Text || s.kind == Kind::ComboBox || s.kind == Kind::ListBox) {
+            if (s.fontSize != old.fontSize) {
+                field.replaceKey("/DA", text(withFontSize(field, s.fontSize)));
+                redraw = true;
+            }
+            if (s.align != old.align) {
+                field.replaceKey("/Q", QPDFObjectHandle::newInteger(int(s.align)));
+                redraw = true;
+            }
+            if (s.value != old.value) {
+                if (s.value.isEmpty()) {
+                    field.removeKey("/V");
+                    field.removeKey("/DV");
+                } else {
+                    field.replaceKey("/V", text(s.value));
+                    field.replaceKey("/DV", text(s.value));
+                }
+                redraw = true;
+            }
+        }
+        if (s.kind == Kind::Text) {
+            if (s.maxLength != old.maxLength) {
+                if (s.maxLength > 0)
+                    field.replaceKey("/MaxLen", QPDFObjectHandle::newInteger(s.maxLength));
+                else
+                    field.removeKey("/MaxLen");
+                redraw = true;
+            }
+            if (!s.customScripts && (!sameRule(s.format, old.format) || !sameCalculation(s.calculation, old.calculation))) {
+                QPDFObjectHandle aa = field.getKey("/AA");
+                if (!aa.isDictionary()) {
+                    aa = QPDFObjectHandle::newDictionary();
+                    field.replaceKey("/AA", aa);
+                }
+                const FieldScripts::Scripts scripts = FieldScripts::forRule(s.format);
+                const QString calc = FieldScripts::forCalculation(s.calculation);
+                for (const auto &[key, script] : {std::pair{"/K", scripts.keystroke}, std::pair{"/F", scripts.format}, std::pair{"/V", scripts.validate}, std::pair{"/C", calc}}) {
+                    if (script.isEmpty())
+                        aa.removeKey(key);
+                    else
+                        aa.replaceKey(key, jsAction(script));
+                }
+                if (aa.getKeys().empty())
+                    field.removeKey("/AA");
+                redraw = true;
+            }
+        }
+        if ((s.kind == Kind::ComboBox || s.kind == Kind::ListBox) && s.options != old.options) {
+            QPDFObjectHandle opt = QPDFObjectHandle::newArray();
+            for (const QString &o : s.options)
+                opt.appendItem(text(o));
+            field.replaceKey("/Opt", opt);
+            redraw = true;
+        }
+        if (s.kind == Kind::CheckBox || s.kind == Kind::Radio) {
+            const std::string on = "/" + s.exportValue.toStdString();
+            if (s.exportValue != old.exportValue) {
+                // The appearance keeps its look under its new name.
+                const std::string was = "/" + old.exportValue.toStdString();
+                for (const char *which : {"/N", "/D", "/R"}) {
+                    QPDFObjectHandle states = widget.getKey("/AP").getKey(which);
+                    if (states.isDictionary() && states.hasKey(was)) {
+                        states.replaceKey(on, states.getKey(was));
+                        states.removeKey(was);
+                    }
+                }
+                if (widget.getKey("/AS").isName() && widget.getKey("/AS").getName() == was)
+                    widget.replaceKey("/AS", name(on.c_str()));
+                for (const char *key : {"/V", "/DV"})
+                    if (field.getKey(key).isName() && field.getKey(key).getName() == was)
+                        field.replaceKey(key, name(on.c_str()));
+            }
+            if (s.checked != old.checked) {
+                if (s.kind == Kind::CheckBox) {
+                    field.replaceKey("/V", s.checked ? name(on.c_str()) : name("/Off"));
+                    field.replaceKey("/DV", s.checked ? name(on.c_str()) : name("/Off"));
+                    widget.replaceKey("/AS", s.checked ? name(on.c_str()) : name("/Off"));
+                } else if (s.checked) {
+                    // One button of a group is on: this one.
+                    field.replaceKey("/V", name(on.c_str()));
+                    QPDFObjectHandle kids = field.getKey("/Kids");
+                    if (kids.isArray())
+                        for (QPDFObjectHandle &kid : kids.aitems())
+                            if (kid.isDictionary())
+                            kid.replaceKey("/AS", kid.getObjGen() == widget.getObjGen() ? name(on.c_str()) : name("/Off"));
+                } else {
+                    widget.replaceKey("/AS", name("/Off"));
+                    if (field.getKey("/V").isName() && field.getKey("/V").getName() == on)
+                        field.replaceKey("/V", name("/Off"));
+                }
+            }
+        }
+        if (s.border != old.border || s.background != old.background) {
+            QPDFObjectHandle mk = widget.getKey("/MK");
+            if (!mk.isDictionary()) {
+                mk = QPDFObjectHandle::newDictionary();
+                widget.replaceKey("/MK", mk);
+            }
+            for (const auto &[key, c] : {std::pair{"/BC", s.border}, std::pair{"/BG", s.background}}) {
+                if (c.isValid())
+                    mk.replaceKey(key, colour(c));
+                else
+                    mk.removeKey(key);
+            }
+            redraw = true;
+        }
+        if (redraw && (s.kind == Kind::Text || s.kind == Kind::ComboBox || s.kind == Kind::ListBox))
+            textAppearance(field, widget, s);
+
+        // The calculation order: a field that starts calculating joins the end; one that
+        // stops leaves. One that keeps calculating keeps its place.
+        const bool calculates = s.kind == Kind::Text && (s.customScripts ? old.calculation.kind != FieldCalc::Calculation::Kind::None
+                                                                          : s.calculation.kind != FieldCalc::Calculation::Kind::None);
+        const bool calculated = old.kind == Kind::Text && old.calculation.kind != FieldCalc::Calculation::Kind::None;
+        if (calculates && !calculated && !s.customScripts)
+            m_calculated.push_back(field);
+        if (!calculates && calculated && !s.customScripts)
+            removeFrom(m_acroForm.getKey("/CO"), field);
     }
 
     void finish()
@@ -406,12 +661,17 @@ private:
     // format shows it ($1,234.50), as a reader does, while /V keeps the value itself.
     void textAppearance(QPDFObjectHandle field, const FieldSpec &f)
     {
+        textAppearance(field, field, f);
+    }
+
+    void textAppearance(QPDFObjectHandle field, QPDFObjectHandle widget, const FieldSpec &f)
+    {
         const QPDFObjectHandle value = field.getKey("/V");
         const QString shown = f.kind == FieldSpec::Kind::Text ? FieldFormat::shown(f.format, f.value) : f.value;
         if (shown != f.value)
             field.replaceKey("/V", text(shown));
         QPDFFormFieldObjectHelper helper(field);
-        QPDFAnnotationObjectHelper annotation(field);
+        QPDFAnnotationObjectHelper annotation(widget);
         helper.generateAppearance(annotation);
         if (shown != f.value)
             field.replaceKey("/V", value);
@@ -422,42 +682,98 @@ private:
     QPDFObjectHandle m_acroForm;
     std::vector<QPDFObjectHandle> m_calculated;
 };
-} // namespace
 
-Result addFields(const QByteArray &bytes, const QList<FieldSpec> &fields)
+QPDFObjectHandle objectOf(QPDF &pdf, int obj, int gen)
+{
+    return pdf.getObject(QPDFObjGen(obj, gen));
+}
+
+// `edit`: `fields` is the whole form (the fields read from it, changed or not, and new
+// ones); a field read from it that isn't there is removed. Otherwise every field is new.
+Result write(const QByteArray &bytes, const QList<FieldSpec> &fields, bool edit)
 {
     Result result;
+    auto fail = [&result](const QString &problem) {
+        result.problem = problem;
+        result.pdf.clear();
+        return result;
+    };
     try {
         QPDF pdf;
         pdf.setSuppressWarnings(true);
         pdf.processMemoryFile("form.pdf", bytes.constData(), size_t(bytes.size()));
-        if (pdf.isEncrypted()) {
-            result.problem = i18nc("@info", "This PDF is encrypted. Blankett adds fields only to PDFs that aren’t.");
-            return result;
-        }
-        if (isSigned(pdf.getRoot().getKey("/AcroForm").getKey("/Fields"))) {
-            result.problem = i18nc("@info", "This PDF is digitally signed. Adding fields would break its signatures.");
-            return result;
-        }
+        if (pdf.isEncrypted())
+            return fail(i18nc("@info", "This PDF is encrypted. Blankett changes only PDFs that aren’t."));
+        if (isSigned(pdf.getRoot().getKey("/AcroForm").getKey("/Fields")))
+            return fail(i18nc("@info", "This PDF is digitally signed. Changing its fields would break its signatures."));
+        const FormReader::Form form = edit ? FormReader::read(pdf) : FormReader::Form();
         Writer writer(pdf);
-        for (const FieldSpec &f : fields) {
-            if (const QString problem = writer.check(f); !problem.isEmpty()) {
-                result.problem = problem;
-                return result;
+        for (const FieldSpec &f : fields)
+            if (const QString problem = writer.check(f); !problem.isEmpty())
+                return fail(problem);
+
+        if (edit) {
+            auto key = [](const FieldRef &r) {
+                return std::pair{r.widget, r.widgetGen};
+            };
+            QHash<std::pair<int, int>, FieldSpec> old;
+            for (const FieldSpec &o : form.fields)
+                old.insert(key(o.origin), o);
+            QSet<std::pair<int, int>> kept;
+            for (const FieldSpec &f : fields) {
+                if (f.origin.isNew())
+                    continue;
+                if (!old.contains(key(f.origin)))
+                    return fail(i18nc("@info", "The field “%1” isn’t in the file any more. Open it again.", f.name));
+                kept.insert(key(f.origin));
             }
-        }
-        for (const FieldSpec &f : fields) {
-            if (const QString problem = writer.add(f); !problem.isEmpty()) {
-                result.problem = problem;
-                return result;
+            // Removed first, so their names are free for the rest.
+            for (const FieldSpec &o : form.fields)
+                if (!kept.contains(key(o.origin)))
+                    writer.removeWidget(objectOf(pdf, o.origin.field, o.origin.fieldGen), objectOf(pdf, o.origin.widget, o.origin.widgetGen), o);
+
+            // Renamed fields all leave the tree before any goes back, so two fields can
+            // swap names. A radio group has one name for all its buttons.
+            QHash<std::pair<int, int>, QString> newNames;
+            QList<std::pair<int, int>> renamed;
+            for (const FieldSpec &f : fields) {
+                if (f.origin.isNew())
+                    continue;
+                const FieldSpec &o = old.value(key(f.origin));
+                writer.update(objectOf(pdf, f.origin.field, f.origin.fieldGen), objectOf(pdf, f.origin.widget, f.origin.widgetGen), o, f);
+                const std::pair fieldKey{f.origin.field, f.origin.fieldGen};
+                if (newNames.contains(fieldKey) && newNames.value(fieldKey) != f.name)
+                    return fail(i18nc("@info", "The radio buttons of one group need one name, not “%1” and “%2”.", newNames.value(fieldKey), f.name));
+                newNames.insert(fieldKey, f.name);
+                if (f.name != o.name && !renamed.contains(fieldKey))
+                    renamed << fieldKey;
             }
+            for (const auto &[obj, gen] : std::as_const(renamed))
+                writer.detach(objectOf(pdf, obj, gen));
+            for (const auto &k : std::as_const(renamed))
+                if (const QString problem = writer.rename(objectOf(pdf, k.first, k.second), newNames.value(k)); !problem.isEmpty())
+                    return fail(problem);
         }
+        for (const FieldSpec &f : fields)
+            if (!edit || f.origin.isNew())
+                if (const QString problem = writer.add(f); !problem.isEmpty())
+                    return fail(problem);
         writer.finish();
         result.pdf = qpdfBytes(pdf);
     } catch (const std::exception &e) {
-        result.problem = i18nc("@info", "This file can’t be read as a PDF: %1", QString::fromLocal8Bit(e.what()));
-        result.pdf.clear();
+        return fail(i18nc("@info", "This file can’t be read as a PDF: %1", QString::fromLocal8Bit(e.what())));
     }
     return result;
+}
+} // namespace
+
+Result addFields(const QByteArray &bytes, const QList<FieldSpec> &fields)
+{
+    return write(bytes, fields, false);
+}
+
+Result writeForm(const QByteArray &bytes, const QList<FieldSpec> &fields)
+{
+    return write(bytes, fields, true);
 }
 }

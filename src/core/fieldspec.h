@@ -11,6 +11,17 @@
 #include <QString>
 #include <QStringList>
 
+// Where a field came from in the opened PDF: the field's object and the widget's (the
+// same object when they are merged, as they usually are). All zero for a new field.
+struct FieldRef {
+    int field = 0;
+    int fieldGen = 0;
+    int widget = 0;
+    int widgetGen = 0;
+    bool isNew() const { return field == 0; }
+    friend bool operator==(const FieldRef &, const FieldRef &) = default;
+};
+
 // One fill-in field as the form's maker designs it: what kind it is, where it sits and
 // what it accepts. FormWriter turns it into an AcroForm field and widget in the PDF.
 struct FieldSpec {
@@ -58,4 +69,10 @@ struct FieldSpec {
 
     QColor border = QColor(0, 0, 0);
     QColor background; // invalid: none
+
+    // For a field read from the PDF: where it is, so saving changes it in place.
+    FieldRef origin;
+    // Its format, check or calculation is JavaScript Blankett doesn't read: saving keeps
+    // those scripts exactly as they are, whatever `format` and `calculation` say.
+    bool customScripts = false;
 };

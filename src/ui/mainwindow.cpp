@@ -4,6 +4,7 @@
 #include "mainwindow.h"
 
 #include "fielditem.h"
+#include "formreader.h"
 #include "formwriter.h"
 #include "pageview.h"
 #include "pdfpages.h"
@@ -154,19 +155,42 @@ bool MainWindow::openFile(const QString &path)
     }
     const QByteArray bytes = file.readAll();
     const QList<PageGeometry> geometry = pageGeometries(bytes);
+    const FormReader::Form form = FormReader::read(bytes);
     QString error;
-    if (geometry.isEmpty() || !m_view->load(bytes, &error)) {
-        KMessageBox::error(this, error.isEmpty() ? i18nc("@info", "This file can’t be read as a PDF.") : error);
+    if (geometry.isEmpty() || !form.ok() || !m_view->load(bytes, &error)) {
+        KMessageBox::error(this, !error.isEmpty() ? error : !form.ok() ? form.problem : i18nc("@info", "This file can’t be read as a PDF."));
         return false;
     }
     m_original = bytes;
     m_geometry = geometry;
     m_openedPath = QFileInfo(path).absoluteFilePath();
     m_savePath.clear();
-    if (!m_view->existingFieldNames().isEmpty())
-        statusBar()->showMessage(i18ncp("@info:status", "This form already has %1 field. It is shown in grey; new fields go alongside it.",
-                                        "This form already has %1 fields. They are shown in grey; new fields go alongside them.",
-                                        m_view->existingFieldNames().size()));
+
+    // The form's own fields, from the page's own coordinates to the page as shown.
+    auto shown = [this](int page, const QRectF &user) {
+        const PageGeometry g = m_geometry.value(page);
+        return QRectF(g.fromUser(user.topLeft()), g.fromUser(user.bottomRight())).normalized();
+    };
+    QList<FieldSpec> fields;
+    for (FieldSpec f : form.fields) {
+        f.rect = shown(f.page, f.rect);
+        fields << f;
+    }
+    QList<PageView::LockedBox> locked;
+    for (const FormReader::LockedField &l : form.locked)
+        locked << PageView::LockedBox{l.name, l.page, l.page >= 0 ? shown(l.page, l.rect) : QRectF(), l.reason};
+    m_view->setForm(fields, locked);
+
+    QStringList notes;
+    if (!locked.isEmpty())
+        notes << i18ncp("@info:status", "%1 of the form’s fields can’t be changed here; it is shown in grey and kept as it is.",
+                        "%1 of the form’s fields can’t be changed here; they are shown in grey and kept as they are.", locked.size());
+    if (form.hasXfa)
+        notes << i18nc("@info:status", "This form also has an XFA version, which some readers show instead of these fields.");
+    if (!notes.isEmpty())
+        statusBar()->showMessage(notes.join(u' '));
+    else
+        statusBar()->clearMessage();
     updateTitle();
     updateActions();
     return true;
@@ -207,7 +231,7 @@ QString MainWindow::suggestedSavePath() const
 
 bool MainWindow::saveTo(const QString &path)
 {
-    const FormWriter::Result result = FormWriter::addFields(m_original, fieldsToWrite());
+    const FormWriter::Result result = FormWriter::writeForm(m_original, fieldsToWrite());
     if (!result.ok()) {
         KMessageBox::error(this, result.problem, i18nc("@title:window", "Not Saved"));
         return false;
