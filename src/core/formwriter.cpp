@@ -7,6 +7,7 @@
 #include "fieldscripts.h"
 #include "formreader.h"
 #include "qpdfbytes.h"
+#include "textappearance.h"
 
 #include <KLocalizedString>
 
@@ -668,8 +669,8 @@ private:
         return QPDFObjectHandle::newDictionary({{"/N", QPDFObjectHandle::newDictionary({{"/" + f.exportValue.toStdString(), on}, {"/Off", off}})}});
     }
 
-    // qpdf draws the text and choice appearances. A formatted value is drawn as the
-    // format shows it ($1,234.50), as a reader does, while /V keeps the value itself.
+    // The text and choice appearances: a formatted value is drawn as the format shows it
+    // ($1,234.50), as a reader does, while /V keeps the value itself.
     void textAppearance(QPDFObjectHandle field, const FieldSpec &f)
     {
         textAppearance(field, field, f);
@@ -677,14 +678,112 @@ private:
 
     void textAppearance(QPDFObjectHandle field, QPDFObjectHandle widget, const FieldSpec &f)
     {
-        const QPDFObjectHandle value = field.getKey("/V");
         const QString shown = f.kind == FieldSpec::Kind::Text ? FieldFormat::shown(f.format, f.value) : f.value;
+        const int rotation = rotationOf(widget);
+        const bool quarter = rotation == 90 || rotation == 270;
+        const auto r = widget.getKey("/Rect").getArrayAsRectangle();
+        const QSizeF box(std::abs(quarter ? r.ury - r.lly : r.urx - r.llx), std::abs(quarter ? r.urx - r.llx : r.ury - r.lly));
+
+        // The font and colour the field asks for, in its /DA (its own, or inherited).
+        // The field's own /DA, or a parent's, or else the form's.
+        QPDFObjectHandle daObject = m_acroForm.getKey("/DA");
+        for (QPDFObjectHandle node = field; node.isDictionary(); node = node.getKey("/Parent"))
+            if (node.getKey("/DA").isString()) {
+                daObject = node.getKey("/DA");
+                break;
+            }
+        const QString da = daObject.isString() ? QString::fromStdString(daObject.getUTF8Value()) : u"/Helv 0 Tf 0 g"_s;
+        static const QRegularExpression tf(u"/([^\\s/]+)\\s+([0-9.]+)\\s+Tf"_s);
+        const QRegularExpressionMatch m = tf.match(da);
+        QPDFObjectHandle fontDict = m.hasMatch() ? m_acroForm.getKey("/DR").getKey("/Font").getKey("/" + m.captured(1).toStdString()) : QPDFObjectHandle();
+        const FontMetrics::Font font = metricsOf(fontDict);
+
+        if (!m.hasMatch() || !font.known || box.isEmpty()) {
+            qpdfAppearance(field, widget, f, shown, rotation);
+            return;
+        }
+        TextAppearance::Input in;
+        in.box = box;
+        in.fontName = m.captured(1).toLatin1();
+        in.fontSize = QLocale::c().toDouble(m.captured(2));
+        QString colour = da;
+        colour.remove(m.capturedStart(), m.capturedLength());
+        in.colour = colour.simplified().isEmpty() ? QByteArray("0 g") : colour.simplified().toLatin1();
+        in.align = f.align;
+        in.multiline = f.kind == FieldSpec::Kind::Text && f.multiline;
+        in.comb = f.kind == FieldSpec::Kind::Text && f.comb;
+        in.password = f.kind == FieldSpec::Kind::Text && f.password;
+        in.maxLength = f.maxLength;
+        in.text = shown;
+        in.listBox = f.kind == FieldSpec::Kind::ListBox;
+        in.items = f.options;
+        in.border = f.border;
+        in.background = f.background;
+
+        QPDFObjectHandle normal = m_pdf.newStream(TextAppearance::content(in, font).toStdString());
+        QPDFObjectHandle dict = normal.getDict();
+        dict.replaceKey("/Type", name("/XObject"));
+        dict.replaceKey("/Subtype", name("/Form"));
+        dict.replaceKey("/BBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, box.width(), box.height())));
+        dict.replaceKey("/Resources", QPDFObjectHandle::newDictionary({{"/Font", QPDFObjectHandle::newDictionary({{"/" + in.fontName.toStdString(), fontDict}})}}));
+        turn(normal, rotation);
+        QPDFObjectHandle ap = widget.getKey("/AP");
+        if (!ap.isDictionary()) {
+            ap = QPDFObjectHandle::newDictionary();
+            widget.replaceKey("/AP", ap);
+        }
+        ap.replaceKey("/N", normal);
+    }
+
+    // The widths of a field's font, if Blankett can measure it: a simple font with
+    // WinAnsiEncoding (or none) and widths of its own, or one of the standard fonts.
+    static FontMetrics::Font metricsOf(QPDFObjectHandle font)
+    {
+        if (!font.isDictionary())
+            return {};
+        const QPDFObjectHandle subtype = font.getKey("/Subtype");
+        if (!subtype.isNameAndEquals("/Type1") && !subtype.isNameAndEquals("/TrueType") && !subtype.isNameAndEquals("/MMType1"))
+            return {};
+        QPDFObjectHandle encoding = font.getKey("/Encoding");
+        if (encoding.isDictionary()) {
+            if (encoding.hasKey("/Differences"))
+                return {};
+            encoding = encoding.getKey("/BaseEncoding");
+        }
+        if (!encoding.isNull() && !encoding.isNameAndEquals("/WinAnsiEncoding"))
+            return {};
+        QPDFObjectHandle widths = font.getKey("/Widths");
+        QPDFObjectHandle first = font.getKey("/FirstChar");
+        if (widths.isArray() && first.isInteger()) {
+            FontMetrics::Font f;
+            f.known = true;
+            QPDFObjectHandle descriptor = font.getKey("/FontDescriptor");
+            const QPDFObjectHandle missing = descriptor.isDictionary() ? descriptor.getKey("/MissingWidth") : QPDFObjectHandle();
+            f.widths.fill(missing.isNumber() ? missing.getNumericValue() : 0);
+            for (int i = 0; i < widths.getArrayNItems(); ++i) {
+                const int code = int(first.getIntValue()) + i;
+                if (code >= 0 && code < 256 && widths.getArrayItem(i).isNumber())
+                    f.widths[size_t(code)] = widths.getArrayItem(i).getNumericValue();
+            }
+            if (descriptor.isDictionary() && descriptor.getKey("/Ascent").isNumber() && descriptor.getKey("/Descent").isNumber()
+                && descriptor.getKey("/Ascent").getNumericValue() > 0) {
+                f.ascent = descriptor.getKey("/Ascent").getNumericValue() / 1000;
+                f.descent = descriptor.getKey("/Descent").getNumericValue() / 1000;
+            }
+            return f;
+        }
+        const QPDFObjectHandle base = font.getKey("/BaseFont");
+        return base.isName() ? FontMetrics::standard(QString::fromStdString(base.getName().substr(1))) : FontMetrics::Font();
+    }
+
+    // qpdf's drawing, for a font Blankett can't measure: left-aligned, one line. qpdf
+    // lays the text out along the box's own axes, so for a turned widget it is given the
+    // box as shown (the sides swapped for a quarter turn), and the drawing turned after.
+    void qpdfAppearance(QPDFObjectHandle field, QPDFObjectHandle widget, const FieldSpec &f, const QString &shown, int rotation)
+    {
+        const QPDFObjectHandle value = field.getKey("/V");
         if (shown != f.value)
             field.replaceKey("/V", text(shown));
-        // qpdf lays the text out along the box's own axes. For a turned widget it is laid
-        // out in the box as shown (the sides swapped for a quarter turn), and the drawing
-        // is then turned to fit, as /MK /R asks.
-        const int rotation = rotationOf(widget);
         const QPDFObjectHandle rect = widget.getKey("/Rect");
         if (rotation == 90 || rotation == 270) {
             const auto r = rect.getArrayAsRectangle();

@@ -16,6 +16,12 @@ ecm_add_tests(
     LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
 )
 
+# Text and list fields drawn by Blankett, checked in Poppler's drawing.
+ecm_add_tests(
+    appearancetest.cpp
+    LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
+)
+
 # A form's own fields read back and changed in place.
 ecm_add_tests(
     formedittest.cpp

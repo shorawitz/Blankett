@@ -26,6 +26,10 @@ set their properties and save.
   - checks: number ranges (`AFRange_Validate`) and required fields
   - calculations: sum, product, average, minimum and maximum (`AFSimple_Calculate`), and
     simplified field notation (`Qty * Price + Shipping`), in the order you set (`/CO`)
+
+  Each field is saved with its appearance drawn the way Acrobat lays it out (aligned,
+  sized to fit, wrapped, one character per box), so it looks right before anyone types
+  in it, upright on turned pages too.
 - **A form's own fields, changed in place.** Fields a form already has open like new
   ones: move them, rename them, change their formats or calculations, or remove them.
   Saving writes only what changed, so whatever Blankett doesn't deal with (a field's
@@ -45,6 +49,7 @@ set their properties and save.
 |---|---|---|
 | `src/core/formwriter` | qpdf | Adds new fields (widget annotations, appearances, the form's fonts `/Helv` and `/ZaDb`), changes the form's own fields in place key by key, removes and renames them, and keeps the calculation order (`/CO`) |
 | `src/core/formreader` | qpdf | Reads a form's own fields back as editable fields (or locked, with the reason), each remembering where it came from |
+| `src/core/textappearance`, `fontmetrics` | — | Draws text and list fields' appearances (alignment, automatic size, wrapping, comb, password, border and background), measuring the field's own font or a standard one; qpdf draws fonts it can't measure |
 | `src/core/fieldscripts` | — | Writes the format, keystroke, validate and calculate JavaScript the way Acrobat does |
 | `src/core/fieldformat`, `fieldcalc` | — | Kachet's reader, copied as is: the tests read back everything Blankett writes with it |
 | `src/core/fieldspec.h` | — | One field as designed |
