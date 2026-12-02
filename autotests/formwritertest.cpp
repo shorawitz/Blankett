@@ -7,6 +7,7 @@
 #include "fieldcalc.h"
 #include "fieldformat.h"
 #include "formwriter.h"
+#include "pagegeometry.h"
 #include "pdffixture.h"
 
 #include <poppler-form.h>
@@ -15,9 +16,11 @@
 
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFAcroFormDocumentHelper.hh>
+#include <qpdf/QPDFFormFieldObjectHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 
+#include <QImage>
 #include <QTest>
 
 using namespace Qt::StringLiterals;
@@ -264,6 +267,74 @@ private Q_SLOTS:
         const FormWriter::Result r = FormWriter::addFields(makePlainPdf(), fields);
         QVERIFY(!r.ok());
         QVERIFY(r.pdf.isEmpty());
+    }
+
+    // On a turned page, a field's text reads upright and left to right as shown, in
+    // Poppler's drawing (what Okular shows), and the widget carries /MK /R as Acrobat's do.
+    void turnedPages_data()
+    {
+        QTest::addColumn<int>("rotate");
+        QTest::newRow("0") << 0;
+        QTest::newRow("90") << 90;
+        QTest::newRow("180") << 180;
+        QTest::newRow("270") << 270;
+    }
+
+    void turnedPages()
+    {
+        QFETCH(int, rotate);
+        QByteArray blank;
+        {
+            const QByteArray plain = makePlainPdf();
+            QPDF pdf;
+            pdf.processMemoryFile("t.pdf", plain.constData(), size_t(plain.size()));
+            QPDFPageDocumentHelper(pdf).getAllPages().at(0).getObjectHandle().replaceKey("/Rotate", QPDFObjectHandle::newInteger(rotate));
+            blank = bytesOf(pdf);
+        }
+        // A box 200 wide and 20 tall as shown, 100 in and 100 down.
+        const PageGeometry g = PageGeometry::fromBox(0, 0, 612, 792, rotate);
+        const QRectF shown(100, 100, 200, 20);
+        const QRectF user = QRectF(g.toUser(shown.topLeft()), g.toUser(shown.bottomRight())).normalized();
+        FieldSpec name = spec(FieldSpec::Kind::Text, u"Name"_s, user.x(), user.y(), user.width(), user.height());
+        name.value = u"MMMMMMMM"_s;
+        name.fontSize = 12;
+        FieldSpec tick = spec(FieldSpec::Kind::CheckBox, u"Tick"_s, 0, 0, 0, 0);
+        const QRectF tickUser = QRectF(g.toUser({100, 200}), g.toUser({130, 214})).normalized();
+        tick.rect = tickUser;
+        tick.checked = true;
+        const FormWriter::Result r = FormWriter::addFields(blank, {name, tick});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+
+        QPDF pdf;
+        pdf.processMemoryFile("t.pdf", r.pdf.constData(), size_t(r.pdf.size()));
+        for (QPDFFormFieldObjectHelper &f : QPDFAcroFormDocumentHelper(pdf).getFormFields()) {
+            QPDFObjectHandle w = f.getObjectHandle();
+            const QPDFObjectHandle mkR = w.getKey("/MK").getKey("/R");
+            QCOMPARE(mkR.isInteger() ? int(mkR.getIntValue()) : 0, rotate);
+            QPDFObjectHandle n = w.getKey("/AP").getKey("/N");
+            if (f.getFullyQualifiedName() == "Tick")
+                n = n.getKey("/Yes");
+            // Drawn in the box as shown: 200 x 20 (30 x 14 for the tick).
+            const auto box = n.getDict().getKey("/BBox").getArrayAsRectangle();
+            const QSizeF expected = f.getFullyQualifiedName() == "Tick" ? QSizeF(30, 14) : QSizeF(200, 20);
+            QCOMPARE(QSizeF(box.urx - box.llx, box.ury - box.lly), expected);
+        }
+
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(r.pdf);
+        const QImage page = doc->page(0)->renderToImage(72, 72);
+        QCOMPARE(page.size(), g.shownSize().toSize());
+        // Where the ink is in the field's box as shown.
+        QRect ink;
+        for (int y = int(shown.top()); y < int(shown.bottom()); ++y)
+            for (int x = int(shown.left()); x < int(shown.right()); ++x)
+                if (qGray(page.pixel(x, y)) < 128)
+                    ink |= QRect(x, y, 1, 1);
+        QVERIFY(!ink.isEmpty());
+        QVERIFY2(ink.width() > 4 * ink.height(), qPrintable(u"ink %1 x %2"_s.arg(ink.width()).arg(ink.height())));
+        QVERIFY2(ink.left() < shown.left() + 10, qPrintable(u"text starts at %1"_s.arg(ink.left()))); // left to right, not upside down
+        // The ink is near the top of the box only if upside down would put it there; the
+        // baseline sits in the lower part of the box.
+        QVERIFY2(ink.bottom() > shown.top() + 10, qPrintable(u"ink bottom %1"_s.arg(ink.bottom())));
     }
 
     void refusesNotAPdf()
