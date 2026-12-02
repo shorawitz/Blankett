@@ -511,6 +511,51 @@ private Q_SLOTS:
         QCOMPARE(FieldCalc::parse(script(byName.value(u"Both"_s), Poppler::FormField::CalculateField)).fields, QStringList({u"Unit Qty"_s, u"Total"_s}));
     }
 
+    // A field that starts calculating is locked (read-only) in the same step, so what's
+    // typed can't replace the result; it can be unlocked, and is when it stops calculating.
+    void calculatedFieldsAreLocked()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        PropertiesPanel *panel = w->propertiesPanel();
+        const int a = view->drawField(FieldSpec::Kind::Text, 0, QRectF(100, 100, 120, 18));
+        const int total = view->drawField(FieldSpec::Kind::Text, 0, QRectF(100, 140, 120, 18));
+        QVERIFY(!panel->lockResultCheck()->isVisibleTo(panel));
+        const int before = view->undoStack()->index();
+        panel->calculationCombo()->setCurrentIndex(1); // Sum of
+        Q_EMIT panel->calculationCombo()->activated(1);
+        QCOMPARE(view->undoStack()->index(), before + 1);
+        QVERIFY(view->field(total)->spec().readOnly);
+        QVERIFY(panel->lockResultCheck()->isVisibleTo(panel));
+        QVERIFY(panel->lockResultCheck()->isChecked());
+        QVERIFY(panel->readOnlyCheck()->isChecked());
+
+        // Unlocked from the calculation's box, the general one follows, and back.
+        panel->lockResultCheck()->setChecked(false);
+        QVERIFY(!view->field(total)->spec().readOnly);
+        QVERIFY(!panel->readOnlyCheck()->isChecked());
+        panel->readOnlyCheck()->setChecked(true);
+        QVERIFY(view->field(total)->spec().readOnly);
+        QVERIFY(panel->lockResultCheck()->isChecked());
+
+        // Saved read-only: a reader won't let it be typed in.
+        FieldSpec s = view->field(total)->spec();
+        s.calculation.fields = {view->field(a)->spec().name};
+        view->changeField(total, s, u"test"_s);
+        const QString saved = m_dir.filePath(u"locked-total.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        for (const auto &f : doc->page(0)->formFields())
+            QCOMPARE(f->isReadOnly(), f->fullyQualifiedName() == view->field(total)->spec().name);
+
+        // No longer calculated: unlocked again.
+        panel->calculationCombo()->setCurrentIndex(0);
+        Q_EMIT panel->calculationCombo()->activated(0);
+        QVERIFY(!view->field(total)->spec().readOnly);
+        QVERIFY(!panel->lockResultCheck()->isVisibleTo(panel));
+    }
+
     // A new radio button leaving its group: the rest of the group keeps the name, so the
     // calculations still mean them.
     void radioLeavingItsGroup()

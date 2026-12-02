@@ -23,6 +23,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -307,20 +308,40 @@ QGroupBox *PropertiesPanel::buildCalculation()
     m_calculationForm->addRow(QString(), m_calcFields);
     m_calculationForm->addRow(QString(), m_calcHint);
     m_calculationForm->addRow(i18nc("@label:textbox", "Formula:"), m_notation);
+    m_lockResult = new QCheckBox(i18nc("@option:check", "Lock the result so it can’t be typed over"));
+    m_lockResult->setToolTip(i18nc("@info:tooltip", "Makes the field read-only, so only the calculation fills it in."));
+    m_calculationForm->addRow(QString(), m_lockResult);
     // Where it comes in the calculation order: a total must come after what it adds up.
     m_order = new QWidget;
     auto *orderRow = new QHBoxLayout(m_order);
     orderRow->setContentsMargins(0, 0, 0, 0);
     m_orderLabel = new QLabel;
-    auto *change = new QPushButton(i18nc("@action:button", "Change…"));
+    auto *change = new QPushButton(i18nc("@action:button", "Change Order…"));
+    change->setToolTip(i18nc("@info:tooltip", "The order calculated fields are worked out in: a total goes after the fields it adds up."));
     orderRow->addWidget(m_orderLabel, 1);
     orderRow->addWidget(change);
     m_calculationForm->addRow(i18nc("@label", "Order:"), m_order);
     connect(change, &QPushButton::clicked, this, &PropertiesPanel::calculationOrderRequested);
 
-    connect(m_calculation, &QComboBox::activated, this, [this] {
+    connect(m_calculation, &QComboBox::activated, this, [this](int choice) {
+        // A field that starts calculating is locked, so what's typed can't replace the
+        // result (untick it to let people type over it); one that stops is unlocked, or
+        // trying a calculation and taking it back would leave a field nobody can fill in.
+        const FieldItem *f = m_view->field(m_id);
+        const bool calculated = f && f->spec().calculation.kind != Calculation::Kind::None;
+        if (f && calculated != (choice > 0)) {
+            const QSignalBlocker blockGeneral(m_readOnly);
+            const QSignalBlocker blockLock(m_lockResult);
+            m_readOnly->setChecked(choice > 0);
+            m_lockResult->setChecked(choice > 0);
+        }
         updateFormatRows();
         commit();
+    });
+    // The two read-only boxes are one setting.
+    connect(m_lockResult, &QCheckBox::toggled, this, [this](bool on) {
+        if (!m_loading)
+            m_readOnly->setChecked(on); // which commits
     });
     connect(m_calcFields, &QListWidget::itemChanged, this, [this] {
         if (m_loading)
@@ -433,6 +454,7 @@ void PropertiesPanel::updateFormatRows()
         anyTicked = anyTicked || m_calcFields->item(i)->checkState() == Qt::Checked;
     setRowVisible(m_calculationForm, m_calcHint, picked && !anyTicked);
     setRowVisible(m_calculationForm, m_notation, c == NotationChoice);
+    setRowVisible(m_calculationForm, m_lockResult, c > 0);
 }
 
 void PropertiesPanel::fillCalculationFields(const FieldSpec &spec)
@@ -486,6 +508,7 @@ void PropertiesPanel::load(const FieldSpec &spec)
     m_tooltip->setText(spec.tooltip);
     m_required->setChecked(spec.required);
     m_readOnly->setChecked(spec.readOnly);
+    m_lockResult->setChecked(spec.readOnly);
     m_required->setVisible(spec.kind != Kind::Signature);
     m_hasBorder->setChecked(spec.border.isValid());
     m_border->setEnabled(spec.border.isValid());
