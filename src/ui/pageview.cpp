@@ -53,6 +53,25 @@ private:
     std::optional<FieldSpec> m_after;
 };
 
+class OrderCommand : public QUndoCommand
+{
+public:
+    OrderCommand(PageView *view, QList<int> before, QList<int> after)
+        : QUndoCommand(i18nc("@action undo", "Change Calculation Order"))
+        , m_view(view)
+        , m_before(std::move(before))
+        , m_after(std::move(after))
+    {
+    }
+    void redo() override { m_view->applyCalculationOrder(m_after); }
+    void undo() override { m_view->applyCalculationOrder(m_before); }
+
+private:
+    PageView *m_view;
+    QList<int> m_before;
+    QList<int> m_after;
+};
+
 bool sameSpec(const FieldSpec &a, const FieldSpec &b)
 {
     auto rule = [](const FieldFormat::Rule &r) {
@@ -137,6 +156,7 @@ void PageView::clear()
     m_rubberBand = nullptr;
     m_fields.clear();
     m_lockedNames.clear();
+    m_calculationOrder.clear();
     scene()->clear();
     m_pages.clear();
     m_pictures.clear();
@@ -156,10 +176,15 @@ QPoint PageView::viewPosOf(int page, QPointF pagePos) const
     return page >= 0 && page < m_pages.size() ? mapFromScene(m_pages.at(page)->mapToScene(pagePos)) : QPoint();
 }
 
-void PageView::setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &locked)
+void PageView::setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &locked, const QList<int> &calculationOrder)
 {
+    const int first = m_nextId;
     for (const FieldSpec &f : fields)
         applyState(m_nextId++, f);
+    m_calculationOrder.clear();
+    for (int i : calculationOrder)
+        if (i >= 0 && i < fields.size())
+            m_calculationOrder << first + i;
     for (const LockedBox &l : locked) {
         m_lockedNames.insert(l.name);
         if (l.page < 0 || l.page >= m_pages.size())
@@ -288,6 +313,32 @@ void PageView::removeSelected()
     for (FieldItem *f : std::as_const(selected))
         m_undo->push(new FieldCommand(this, f->id(), f->spec(), std::nullopt, QString()));
     m_undo->endMacro();
+}
+
+QList<int> PageView::calculationOrder() const
+{
+    QList<int> out;
+    for (int id : m_calculationOrder)
+        if (const FieldItem *f = field(id); f && f->spec().calculates() && !out.contains(id))
+            out << id;
+    for (const FieldItem *f : fields())
+        if (f->spec().calculates() && !out.contains(f->id()))
+            out << f->id();
+    return out;
+}
+
+void PageView::setCalculationOrder(const QList<int> &ids)
+{
+    if (ids == calculationOrder())
+        return;
+    m_undo->push(new OrderCommand(this, m_calculationOrder, ids));
+}
+
+void PageView::applyCalculationOrder(const QList<int> &ids)
+{
+    m_calculationOrder = ids;
+    Q_EMIT modified();
+    Q_EMIT selectedFieldChanged();
 }
 
 PageView::Renamed PageView::renameField(int id, const QString &name)

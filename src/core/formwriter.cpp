@@ -30,6 +30,12 @@
 
 using namespace Qt::StringLiterals;
 
+// Objects as keys of QSet and QHash.
+inline size_t qHash(const QPDFObjGen &og, size_t seed = 0) noexcept
+{
+    return qHashMulti(seed, og.getObj(), og.getGen());
+}
+
 namespace FormWriter
 {
 namespace
@@ -214,8 +220,8 @@ public:
         return {};
     }
 
-    // Adds one field; a problem if its name is taken.
-    QString add(const FieldSpec &f)
+    // Adds one field (`made`: the field it made or joined); a problem if its name is taken.
+    QString add(const FieldSpec &f, QPDFObjectHandle *made = nullptr)
     {
         QPDFObjectHandle existing = find(f.name);
         if (!existing.isNull()) {
@@ -224,6 +230,8 @@ public:
             if (!radioGroup)
                 return i18nc("@info", "There is already a field called “%1”.", f.name);
             addRadioButton(existing, f);
+            if (made)
+                *made = existing;
             return {};
         }
         QPDFObjectHandle field = makeField(f, f.name.split(u'.').constLast());
@@ -233,8 +241,10 @@ public:
             addRadioButton(field, f);
         else
             placeWidget(field, f);
-        if (f.kind == FieldSpec::Kind::Text && f.calculation.kind != FieldCalc::Calculation::Kind::None)
+        if (f.calculates())
             m_calculated.push_back(field);
+        if (made)
+            *made = field;
         return {};
     }
 
@@ -467,17 +477,13 @@ public:
         if (redraw && (s.kind == Kind::Text || s.kind == Kind::ComboBox || s.kind == Kind::ListBox))
             textAppearance(field, widget, s);
 
-        // The calculation order: a field that starts calculating joins the end; one that
-        // stops leaves. One that keeps calculating keeps its place.
-        const bool calculates = s.kind == Kind::Text && (s.customScripts ? old.calculation.kind != FieldCalc::Calculation::Kind::None
-                                                                          : s.calculation.kind != FieldCalc::Calculation::Kind::None);
-        const bool calculated = old.kind == Kind::Text && old.calculation.kind != FieldCalc::Calculation::Kind::None;
-        if (calculates && !calculated && !s.customScripts)
-            m_calculated.push_back(field);
-        if (!calculates && calculated && !s.customScripts)
+        // A field that stops calculating leaves the calculation order; where the others
+        // go is order()'s.
+        if (!s.customScripts && old.calculates() && !s.calculates())
             removeFrom(m_acroForm.getKey("/CO"), field);
     }
 
+    // New fields' calculations after the ones already in /CO, in the order added.
     void finish()
     {
         if (m_calculated.empty())
@@ -489,6 +495,39 @@ public:
         }
         for (QPDFObjectHandle &f : m_calculated)
             co.appendItem(f);
+    }
+
+    // Puts Blankett's fields in /CO in the order `wanted`. `ours` is every field Blankett
+    // edits; the other entries (locked fields) keep their places, and Blankett's take
+    // the places Blankett's had, in the new order, with any more at the end.
+    void order(const std::vector<QPDFObjectHandle> &wanted, const QSet<QPDFObjGen> &ours)
+    {
+        QPDFObjectHandle co = m_acroForm.getKey("/CO");
+        std::vector<QPDFObjGen> now;
+        if (co.isArray())
+            for (QPDFObjectHandle &e : co.aitems())
+                if (ours.contains(e.getObjGen()))
+                    now.push_back(e.getObjGen());
+        std::vector<QPDFObjGen> then;
+        for (const QPDFObjectHandle &f : wanted)
+            then.push_back(f.getObjGen());
+        if (now == then)
+            return;
+        QPDFObjectHandle out = QPDFObjectHandle::newArray();
+        auto next = wanted.begin();
+        if (co.isArray())
+            for (QPDFObjectHandle &e : co.aitems()) {
+                if (!ours.contains(e.getObjGen()))
+                    out.appendItem(e);
+                else if (next != wanted.end())
+                    out.appendItem(*next++);
+            }
+        for (; next != wanted.end(); ++next)
+            out.appendItem(*next);
+        if (out.getArrayNItems() == 0)
+            m_acroForm.removeKey("/CO");
+        else
+            m_acroForm.replaceKey("/CO", out);
     }
 
 private:
@@ -848,7 +887,7 @@ QPDFObjectHandle objectOf(QPDF &pdf, int obj, int gen)
 
 // `edit`: `fields` is the whole form (the fields read from it, changed or not, and new
 // ones); a field read from it that isn't there is removed. Otherwise every field is new.
-Result write(const QByteArray &bytes, const QList<FieldSpec> &fields, bool edit)
+Result write(const QByteArray &bytes, const QList<FieldSpec> &fields, bool edit, const QList<int> &calculationOrder)
 {
     Result result;
     auto fail = [&result](const QString &problem) {
@@ -870,13 +909,18 @@ Result write(const QByteArray &bytes, const QList<FieldSpec> &fields, bool edit)
             if (const QString problem = writer.check(f); !problem.isEmpty())
                 return fail(problem);
 
+        // Each field's object, for the calculation order.
+        std::vector<QPDFObjectHandle> objects(size_t(fields.size()), QPDFObjectHandle::newNull());
+        QSet<QPDFObjGen> ours;
+        QHash<std::pair<int, int>, FieldSpec> old;
         if (edit) {
             auto key = [](const FieldRef &r) {
                 return std::pair{r.widget, r.widgetGen};
             };
-            QHash<std::pair<int, int>, FieldSpec> old;
-            for (const FieldSpec &o : form.fields)
+            for (const FieldSpec &o : form.fields) {
                 old.insert(key(o.origin), o);
+                ours.insert(QPDFObjGen(o.origin.field, o.origin.fieldGen));
+            }
             QSet<std::pair<int, int>> kept;
             for (const FieldSpec &f : fields) {
                 if (f.origin.isNew())
@@ -912,11 +956,61 @@ Result write(const QByteArray &bytes, const QList<FieldSpec> &fields, bool edit)
                 if (const QString problem = writer.rename(objectOf(pdf, k.first, k.second), newNames.value(k)); !problem.isEmpty())
                     return fail(problem);
         }
-        for (const FieldSpec &f : fields)
-            if (!edit || f.origin.isNew())
-                if (const QString problem = writer.add(f); !problem.isEmpty())
-                    return fail(problem);
-        writer.finish();
+        for (qsizetype i = 0; i < fields.size(); ++i) {
+            const FieldSpec &f = fields.at(i);
+            if (edit && !f.origin.isNew()) {
+                objects[size_t(i)] = objectOf(pdf, f.origin.field, f.origin.fieldGen);
+                continue;
+            }
+            if (const QString problem = writer.add(f, &objects[size_t(i)]); !problem.isEmpty())
+                return fail(problem);
+            ours.insert(objects[size_t(i)].getObjGen());
+        }
+
+        if (!edit) {
+            writer.finish();
+        } else {
+            // A field of the form that calculated without being in /CO (which readers then
+            // never work out) is left that way, unless it has only now started calculating.
+            QSet<QPDFObjGen> inOrder;
+            if (QPDFObjectHandle co = pdf.getRoot().getKey("/AcroForm").getKey("/CO"); co.isArray())
+                for (QPDFObjectHandle &e : co.aitems())
+                    inOrder.insert(e.getObjGen());
+            auto takesPart = [&](qsizetype i) {
+                const FieldSpec &f = fields.at(i);
+                if (!f.calculates() || objects[size_t(i)].isNull())
+                    return false;
+                return f.origin.isNew() || inOrder.contains(objects[size_t(i)].getObjGen())
+                    || !old.value(std::pair{f.origin.widget, f.origin.widgetGen}).calculates();
+            };
+            QList<qsizetype> sequence;
+            if (calculationOrder.isEmpty()) {
+                // As they are, then the ones new to it.
+                QHash<QPDFObjGen, qsizetype> indexOf;
+                for (qsizetype i = 0; i < fields.size(); ++i)
+                    if (takesPart(i))
+                        indexOf.insert(objects[size_t(i)].getObjGen(), i);
+                if (QPDFObjectHandle co = pdf.getRoot().getKey("/AcroForm").getKey("/CO"); co.isArray())
+                    for (QPDFObjectHandle &e : co.aitems())
+                        if (indexOf.contains(e.getObjGen()))
+                            sequence << indexOf.value(e.getObjGen());
+            } else {
+                for (int i : calculationOrder)
+                    if (i >= 0 && i < fields.size() && takesPart(i))
+                        sequence << i;
+            }
+            for (qsizetype i = 0; i < fields.size(); ++i)
+                if (takesPart(i))
+                    sequence << i;
+            std::vector<QPDFObjectHandle> wanted;
+            QSet<QPDFObjGen> seen;
+            for (qsizetype i : std::as_const(sequence))
+                if (!seen.contains(objects[size_t(i)].getObjGen())) {
+                    seen.insert(objects[size_t(i)].getObjGen());
+                    wanted.push_back(objects[size_t(i)]);
+                }
+            writer.order(wanted, ours);
+        }
         result.pdf = qpdfBytes(pdf);
     } catch (const std::exception &e) {
         return fail(i18nc("@info", "This file can’t be read as a PDF: %1", QString::fromLocal8Bit(e.what())));
@@ -927,11 +1021,11 @@ Result write(const QByteArray &bytes, const QList<FieldSpec> &fields, bool edit)
 
 Result addFields(const QByteArray &bytes, const QList<FieldSpec> &fields)
 {
-    return write(bytes, fields, false);
+    return write(bytes, fields, false, {});
 }
 
-Result writeForm(const QByteArray &bytes, const QList<FieldSpec> &fields)
+Result writeForm(const QByteArray &bytes, const QList<FieldSpec> &fields, const QList<int> &calculationOrder)
 {
-    return write(bytes, fields, true);
+    return write(bytes, fields, true, calculationOrder);
 }
 }

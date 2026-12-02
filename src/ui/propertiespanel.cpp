@@ -14,11 +14,13 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -268,6 +270,16 @@ QGroupBox *PropertiesPanel::buildCalculation()
     m_calculationForm->addRow(i18nc("@label:listbox", "Value:"), m_calculation);
     m_calculationForm->addRow(i18nc("@label:listbox", "Fields:"), m_calcFields);
     m_calculationForm->addRow(i18nc("@label:textbox", "Formula:"), m_notation);
+    // Where it comes in the calculation order: a total must come after what it adds up.
+    m_order = new QWidget;
+    auto *orderRow = new QHBoxLayout(m_order);
+    orderRow->setContentsMargins(0, 0, 0, 0);
+    m_orderLabel = new QLabel;
+    auto *change = new QPushButton(i18nc("@action:button", "Change…"));
+    orderRow->addWidget(m_orderLabel, 1);
+    orderRow->addWidget(change);
+    m_calculationForm->addRow(i18nc("@label", "Order:"), m_order);
+    connect(change, &QPushButton::clicked, this, &PropertiesPanel::calculationOrderRequested);
 
     connect(m_calculation, &QComboBox::activated, this, [this] {
         updateFormatRows();
@@ -465,6 +477,9 @@ void PropertiesPanel::load(const FieldSpec &spec)
     m_calculation->setCurrentIndex(calc);
     fillCalculationFields(spec);
     m_notation->setText(c.kind == Calculation::Kind::Notation ? c.expression : QString());
+    const QList<int> order = m_view->calculationOrder();
+    if (const qsizetype at = order.indexOf(m_id); spec.calculates() && at >= 0)
+        m_orderLabel->setText(i18nc("@info where a field comes in the calculation order", "%1 of %2", at + 1, order.size()));
 
     m_options->setPlainText(spec.options.join(u'\n'));
     m_editable->setChecked(spec.editable);
@@ -477,6 +492,7 @@ void PropertiesPanel::load(const FieldSpec &spec)
     m_checked->setChecked(spec.checked);
 
     updateFormatRows();
+    setRowVisible(m_calculationForm, m_order, spec.calculates());
     m_loading = false;
 }
 

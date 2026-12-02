@@ -423,6 +423,156 @@ private Q_SLOTS:
         QVERIFY(!o2.field("Total").getKey("/AA").isDictionary() || !o2.field("Total").getKey("/AA").hasKey("/C"));
     }
 
+    // The order set in the window is the order written; the reader gives it back.
+    void reorderCalculations()
+    {
+        const QByteArray original = makeForm();
+        FormReader::Form form = FormReader::read(original);
+        QList<FieldSpec> fields = form.fields;
+        FieldSpec tax = spec(FieldSpec::Kind::Text, u"Tax"_s, 300, 630, 80, 20);
+        tax.calculation.kind = FieldCalc::Calculation::Kind::Notation;
+        tax.calculation.expression = u"Total * 0.1"_s;
+        FieldSpec grand = spec(FieldSpec::Kind::Text, u"Grand"_s, 300, 600, 80, 20);
+        grand.calculation.kind = FieldCalc::Calculation::Kind::Notation;
+        grand.calculation.expression = u"Total + Tax"_s;
+        fields << grand << tax;
+        auto at = [&](const QString &name) {
+            for (qsizetype i = 0; i < fields.size(); ++i)
+                if (fields.at(i).name == name)
+                    return int(i);
+            return -1;
+        };
+        // Grand was added before Tax, but goes after it.
+        FormWriter::Result r = FormWriter::writeForm(original, fields, {at(u"Total"_s), at(u"Tax"_s), at(u"Grand"_s)});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        {
+            Opened o = open(r.pdf);
+            QCOMPARE(coNames(o), QStringList({u"Total"_s, u"Tax"_s, u"Grand"_s}));
+        }
+
+        FormReader::Form again = FormReader::read(r.pdf);
+        QStringList read;
+        for (int i : std::as_const(again.calculationOrder))
+            read << again.fields.at(i).name;
+        QCOMPARE(read, QStringList({u"Total"_s, u"Tax"_s, u"Grand"_s}));
+
+        // Moved: the first last.
+        QList<int> order = again.calculationOrder;
+        order.append(order.takeFirst());
+        r = FormWriter::writeForm(r.pdf, again.fields, order);
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        Opened o = open(r.pdf);
+        QCOMPARE(coNames(o), QStringList({u"Tax"_s, u"Grand"_s, u"Total"_s}));
+        // Fields the order leaves out follow, in the order of the fields.
+        r = FormWriter::writeForm(r.pdf, FormReader::read(r.pdf).fields, {});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        Opened kept = open(r.pdf);
+        QCOMPARE(coNames(kept), QStringList({u"Tax"_s, u"Grand"_s, u"Total"_s}));
+    }
+
+    // Locked fields keep their places in /CO; Blankett's fields take the places theirs had.
+    void lockedKeepTheirPlaceInTheOrder()
+    {
+        QByteArray original;
+        {
+            Opened o = open(makeForm());
+            QPDF &pdf = *o.pdf;
+            QPDFObjectHandle page = QPDFPageDocumentHelper(pdf).getAllPages().at(0).getObjectHandle();
+            // A calculated field shown twice: locked.
+            QPDFObjectHandle twice = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary(
+                {{"/FT", QPDFObjectHandle::newName("/Tx")}, {"/T", QPDFObjectHandle::newUnicodeString("Copy")}, {"/Kids", QPDFObjectHandle::newArray()},
+                 {"/AA", QPDFObjectHandle::newDictionary({{"/C", QPDFObjectHandle::newDictionary({{"/S", QPDFObjectHandle::newName("/JavaScript")},
+                                                                                                    {"/JS", QPDFObjectHandle::newString("AFSimple_Calculate(\"SUM\", new Array (\"Qty\"));")}})}})}}));
+            for (double y : {150.0, 200.0}) {
+                QPDFObjectHandle w = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary(
+                    {{"/Type", QPDFObjectHandle::newName("/Annot")}, {"/Subtype", QPDFObjectHandle::newName("/Widget")},
+                     {"/Rect", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(400, y, 480, y + 20))}, {"/P", page}, {"/Parent", twice}}));
+                twice.getKey("/Kids").appendItem(w);
+                page.getKey("/Annots").appendItem(w);
+            }
+            o.acroForm().getKey("/Fields").appendItem(twice);
+            // Notes calculates too: /CO is Total, Copy, Notes.
+            QPDFObjectHandle notes = o.field("Notes");
+            notes.replaceKey("/AA", QPDFObjectHandle::newDictionary({{"/C", QPDFObjectHandle::newDictionary({{"/S", QPDFObjectHandle::newName("/JavaScript")},
+                                                                                                                {"/JS", QPDFObjectHandle::newString("AFSimple_Calculate(\"SUM\", new Array (\"Total\"));")}})}}));
+            o.acroForm().getKey("/CO").appendItem(twice);
+            o.acroForm().getKey("/CO").appendItem(notes);
+            original = bytesOf(pdf);
+        }
+        FormReader::Form form = FormReader::read(original);
+        QCOMPARE(form.locked.size(), 2);
+        QStringList read;
+        for (int i : std::as_const(form.calculationOrder))
+            read << form.fields.at(i).name;
+        QCOMPARE(read, QStringList({u"Total"_s, u"Notes"_s}));
+
+        // Nothing moved: /CO is left exactly as it was.
+        FormWriter::Result r = FormWriter::writeForm(original, form.fields, form.calculationOrder);
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        {
+            Opened o = open(r.pdf);
+            QCOMPARE(coNames(o), QStringList({u"Total"_s, u"Copy"_s, u"Notes"_s}));
+        }
+        r = FormWriter::writeForm(original, form.fields, {form.calculationOrder.at(1), form.calculationOrder.at(0)});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        Opened o = open(r.pdf);
+        QCOMPARE(coNames(o), QStringList({u"Notes"_s, u"Copy"_s, u"Total"_s}));
+    }
+
+    // A calculation in JavaScript of the form's own: it keeps its script and its place,
+    // and can still be moved in the order.
+    void ownCalculationCanMove()
+    {
+        QByteArray original;
+        {
+            Opened o = open(makeForm());
+            QPDFObjectHandle notes = o.field("Notes");
+            notes.replaceKey("/AA", QPDFObjectHandle::newDictionary({{"/C", QPDFObjectHandle::newDictionary({{"/S", QPDFObjectHandle::newName("/JavaScript")},
+                                                                                                                {"/JS", QPDFObjectHandle::newString("event.value = this.numFields;")}})}}));
+            o.acroForm().getKey("/CO").appendItem(notes);
+            original = bytesOf(*o.pdf);
+        }
+        FormReader::Form form = FormReader::read(original);
+        const FieldSpec *notes = named(form.fields, u"Notes"_s);
+        QVERIFY(notes->customScripts);
+        QVERIFY(notes->ownCalculation);
+        QVERIFY(notes->calculates());
+        QCOMPARE(form.calculationOrder.size(), 2);
+        FormWriter::Result r = FormWriter::writeForm(original, form.fields, {form.calculationOrder.at(1), form.calculationOrder.at(0)});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        Opened o = open(r.pdf);
+        QCOMPARE(coNames(o), QStringList({u"Notes"_s, u"Total"_s}));
+        QCOMPARE(o.field("Notes").getKey("/AA").getKey("/C").getKey("/JS").getUTF8Value(), std::string("event.value = this.numFields;"));
+    }
+
+    // A calculated field the form left out of /CO (so readers never work it out) stays
+    // out: putting it in would change how the form behaves.
+    void leftOutStaysOut()
+    {
+        QByteArray original;
+        {
+            Opened o = open(makeForm());
+            o.acroForm().removeKey("/CO");
+            original = bytesOf(*o.pdf);
+        }
+        FormReader::Form form = FormReader::read(original);
+        QVERIFY(form.calculationOrder.isEmpty());
+        QVERIFY(named(form.fields, u"Total"_s)->calculates());
+        FieldSpec tax = spec(FieldSpec::Kind::Text, u"Tax"_s, 300, 630, 80, 20);
+        tax.calculation.kind = FieldCalc::Calculation::Kind::Notation;
+        tax.calculation.expression = u"Total * 0.1"_s;
+        QList<FieldSpec> fields = form.fields;
+        fields << tax;
+        int total = -1;
+        for (qsizetype i = 0; i < fields.size(); ++i)
+            if (fields.at(i).name == u"Total"_s)
+                total = int(i);
+        const FormWriter::Result r = FormWriter::writeForm(original, fields, {int(fields.size() - 1), total});
+        QVERIFY2(r.ok(), qPrintable(r.problem));
+        Opened o = open(r.pdf);
+        QCOMPARE(coNames(o), QStringList({u"Tax"_s}));
+    }
+
     // A field with JavaScript of its own keeps it, whatever the spec says.
     void customScriptsAreKept()
     {

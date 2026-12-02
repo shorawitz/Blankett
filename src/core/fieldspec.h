@@ -77,4 +77,13 @@ struct FieldSpec {
     // Its format, check or calculation is JavaScript Blankett doesn't read: saving keeps
     // those scripts exactly as they are, whatever `format` and `calculation` say.
     bool customScripts = false;
+    // Its calculation is JavaScript Blankett doesn't read (so `calculation` is None),
+    // but it still calculates, and has a place in the calculation order.
+    bool ownCalculation = false;
+
+    // Whether it is worked out from other fields, and so has a place in /CO.
+    bool calculates() const
+    {
+        return kind == Kind::Text && (calculation.kind != FieldCalc::Calculation::Kind::None || ownCalculation);
+    }
 };

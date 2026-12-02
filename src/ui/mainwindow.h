@@ -31,6 +31,10 @@ public:
 
     // The designed fields as FormWriter wants them: boxes in each page's own coordinates.
     QList<FieldSpec> fieldsToWrite() const;
+    // The calculation order as FormWriter wants it: indexes into fieldsToWrite().
+    QList<int> calculationOrderToWrite() const;
+    // Asks for the calculation order in a dialog, and sets it as one undo step.
+    void editCalculationOrder();
     // Writes the opened PDF with the designed fields to `path`, which Save then keeps
     // using. False if it wasn't saved, after saying why.
     bool saveTo(const QString &path);

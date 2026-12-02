@@ -237,6 +237,7 @@ private:
             base.customScripts = !known(k, FieldFormat::parse(k, {}, {}).kind != FieldFormat::Rule::Kind::None)
                 || !known(f, FieldFormat::parse({}, f, {}).kind != FieldFormat::Rule::Kind::None) || !known(val, range.minimum || range.maximum)
                 || !known(c, base.calculation.kind != FieldCalc::Calculation::Kind::None);
+            base.ownCalculation = !c.trimmed().isEmpty() && base.calculation.kind == FieldCalc::Calculation::Kind::None;
             break;
         }
         case FieldSpec::Kind::ComboBox:
@@ -291,6 +292,21 @@ Form read(QPDF &pdf)
     if (acroForm.isDictionary()) {
         reader.form.hasXfa = acroForm.hasKey("/XFA");
         reader.walk(acroForm.getKey("/Fields"), QString(), 0);
+        QPDFObjectHandle co = acroForm.getKey("/CO");
+        if (co.isArray()) {
+            QHash<std::pair<int, int>, int> indexOf;
+            for (qsizetype i = 0; i < reader.form.fields.size(); ++i) {
+                const FieldRef &o = reader.form.fields.at(i).origin;
+                indexOf.insert({o.field, o.fieldGen}, int(i));
+            }
+            for (QPDFObjectHandle &entry : co.aitems()) {
+                if (!entry.isIndirect())
+                    continue;
+                const auto i = indexOf.constFind({entry.getObjGen().getObj(), entry.getObjGen().getGen()});
+                if (i != indexOf.constEnd() && reader.form.fields.at(*i).calculates() && !reader.form.calculationOrder.contains(*i))
+                    reader.form.calculationOrder << *i;
+            }
+        }
     }
     return reader.form;
 }

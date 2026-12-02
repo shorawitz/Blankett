@@ -45,8 +45,9 @@ public:
         QString reason;
     };
     // The form's own fields, as opened: `fields` become editable like new ones (rects in
-    // points on the page as shown), `locked` are only shown. Not an undo step.
-    void setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &locked);
+    // points on the page as shown), `locked` are only shown, and `calculationOrder` (indexes
+    // into `fields`) is the form's own. Not an undo step.
+    void setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &locked, const QList<int> &calculationOrder = {});
     void clear();
     bool isEmpty() const { return m_pages.isEmpty(); }
     int pageCount() const { return int(m_pages.size()); }
@@ -58,9 +59,16 @@ public:
     void setTool(std::optional<FieldSpec::Kind> kind);
     std::optional<FieldSpec::Kind> tool() const { return m_tool; }
 
-    // The designed fields, in the order they were added (which is also the order
-    // calculated fields are worked out in).
+    // The designed fields, in the order they were added.
     QList<FieldItem *> fields() const;
+
+    // The fields that calculate, in the order they are worked out: the order set (or the
+    // form's own), then any others in the order they were added.
+    QList<int> calculationOrder() const;
+    // Sets the order as one undo step (nothing if it's the same).
+    void setCalculationOrder(const QList<int> &ids);
+    // For the undo command.
+    void applyCalculationOrder(const QList<int> &ids);
     FieldItem *field(int id) const { return m_fields.value(id); }
     // The one selected field, if exactly one is.
     FieldItem *selectedField() const;
@@ -134,6 +142,9 @@ private:
     QHash<int, FieldItem *> m_fields;
     int m_nextId = 1;
     QSet<QString> m_lockedNames;
+    // Ids in the order set; a field no longer there or no longer calculating is passed
+    // over, so undoing its removal puts it back in its place.
+    QList<int> m_calculationOrder;
     std::optional<FieldSpec::Kind> m_tool;
     QGraphicsRectItem *m_rubberBand = nullptr;
     int m_rubberPage = -1;

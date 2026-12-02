@@ -84,5 +84,8 @@ ctest --test-dir build   # tests (always off-screen)
    its format (money, dates, ZIP codes…), range, calculation (a sum of fields, or a
    formula such as `Qty * Price`), list items, or value when ticked. Radio buttons with
    the same name are one group.
-4. **Save** writes a copy (`form-form.pdf` for `form.pdf`) unless you choose otherwise;
+4. **Edit > Calculation Order…** (or **Change…** next to a calculated field's place)
+   sets the order calculated fields are worked out in: a total goes after the subtotals
+   it adds up. A form's own order is kept, and grey fields keep their places in it.
+5. **Save** writes a copy (`form-form.pdf` for `form.pdf`) unless you choose otherwise;
    saving again writes the opened file plus the fields, never the fields twice.
