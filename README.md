@@ -8,8 +8,8 @@ which fills the forms in.
 
 Named after *blankett*, Swedish for a printed form waiting to be filled in.
 
-**Status:** early development. Open a PDF, draw fields on it, set their properties and
-save; changing the fields a form already has comes next.
+**Status:** early development. Open a PDF, draw fields on it or change the ones it has,
+set their properties and save.
 
 ## Principles
 
@@ -26,6 +26,13 @@ save; changing the fields a form already has comes next.
   - checks: number ranges (`AFRange_Validate`) and required fields
   - calculations: sum, product, average, minimum and maximum (`AFSimple_Calculate`), and
     simplified field notation (`Qty * Price + Shipping`), in the order you set (`/CO`)
+- **A form's own fields, changed in place.** Fields a form already has open like new
+  ones: move them, rename them, change their formats or calculations, or remove them.
+  Saving writes only what changed, so whatever Blankett doesn't deal with (a field's
+  look, rotation, extra actions, JavaScript of its own) stays as it was. A field's own
+  JavaScript is never rewritten: its format and calculation are kept and shown as such.
+  Fields Blankett can't edit yet (buttons, a field shown in more than one place, lists
+  with separate export values) are shown in grey and left exactly as they are.
 - **Nothing half done.** A field that can't be added (a name already taken, a page that
   isn't there, a calculation that can't be read) stops the save with a message, and the
   file is left as it was. Signed PDFs are refused, since adding fields would break their
@@ -36,7 +43,8 @@ save; changing the fields a form already has comes next.
 
 | Piece | Library | Job |
 |---|---|---|
-| `src/core/formwriter` | qpdf | Adds the fields, their widget annotations and appearances, the form's fonts (`/Helv`, `/ZaDb`) and calculation order to the existing file |
+| `src/core/formwriter` | qpdf | Adds new fields (widget annotations, appearances, the form's fonts `/Helv` and `/ZaDb`), changes the form's own fields in place key by key, removes and renames them, and keeps the calculation order (`/CO`) |
+| `src/core/formreader` | qpdf | Reads a form's own fields back as editable fields (or locked, with the reason), each remembering where it came from |
 | `src/core/fieldscripts` | — | Writes the format, keystroke, validate and calculate JavaScript the way Acrobat does |
 | `src/core/fieldformat`, `fieldcalc` | — | Kachet's reader, copied as is: the tests read back everything Blankett writes with it |
 | `src/core/fieldspec.h` | — | One field as designed |
@@ -56,8 +64,8 @@ ctest --test-dir build   # tests (always off-screen)
 
 ## Using it
 
-1. **File > Open** a PDF: a printed form, or one with fields already (they show in grey,
-   and new fields go alongside them).
+1. **File > Open** a PDF: a printed form, or one with fields already, which you can
+   change like new ones.
 2. Pick a kind of field in the toolbar, then drag a box on the page, or click for the
    usual size. Drag a field to move it, its corner to resize it; arrow keys nudge it
    (Shift for 10 points).

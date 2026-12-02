@@ -36,6 +36,17 @@ public:
     ~PageView() override;
 
     bool load(const QByteArray &pdf, QString *error);
+
+    // A field of the form Blankett can't change: shown in grey, its name kept.
+    struct LockedBox {
+        QString name;
+        int page = 0;
+        QRectF rect; // points on the page as shown
+        QString reason;
+    };
+    // The form's own fields, as opened: `fields` become editable like new ones (rects in
+    // points on the page as shown), `locked` are only shown. Not an undo step.
+    void setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &locked);
     void clear();
     bool isEmpty() const { return m_pages.isEmpty(); }
     int pageCount() const { return int(m_pages.size()); }
@@ -64,8 +75,8 @@ public:
     int placeField(FieldSpec::Kind kind, int page, QPointF centre);
     int drawField(FieldSpec::Kind kind, int page, const QRectF &box);
 
-    // Names the PDF's own fields already use; designed fields can't take them.
-    QSet<QString> existingFieldNames() const { return m_existingNames; }
+    // Names of the form's locked fields; no other field can take them.
+    QSet<QString> lockedFieldNames() const { return m_lockedNames; }
     // Whether `name` can be given to field `id` (another field of the same name is only
     // fine when both are radio buttons: they make one group).
     bool nameAvailable(const QString &name, int id, FieldSpec::Kind kind) const;
@@ -104,7 +115,6 @@ private:
     // Renders the pages on and near the screen at the current zoom, and frees pictures of
     // pages far away, so long documents stay light.
     void renderPages();
-    void showExistingFields();
     int pageAt(QPointF scenePos, QPointF *pagePos) const;
     void nudgeSelected(QPointF delta);
 
@@ -114,7 +124,7 @@ private:
     QList<qreal> m_renderedScale; // per page: device pixels per point, 0 = none
     QHash<int, FieldItem *> m_fields;
     int m_nextId = 1;
-    QSet<QString> m_existingNames;
+    QSet<QString> m_lockedNames;
     std::optional<FieldSpec::Kind> m_tool;
     QGraphicsRectItem *m_rubberBand = nullptr;
     int m_rubberPage = -1;

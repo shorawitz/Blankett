@@ -16,6 +16,12 @@ ecm_add_tests(
     LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
 )
 
+# A form's own fields read back and changed in place.
+ecm_add_tests(
+    formedittest.cpp
+    LINK_LIBRARIES blankettcore KF6::I18n Qt6::Test
+)
+
 # The design window, with its real actions, off-screen.
 ecm_add_test(designtest.cpp
     ${CMAKE_SOURCE_DIR}/src/blankett.qrc

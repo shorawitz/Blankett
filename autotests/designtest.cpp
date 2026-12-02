@@ -348,17 +348,92 @@ private Q_SLOTS:
         expectNear(fields.front()->rect().normalized(), QRectF(100.0 / 792, 50.0 / 612, 200.0 / 792, 20.0 / 612), 0.003);
     }
 
-    // The form's own fields are kept, shown, and their names can't be reused.
-    void existingFields()
+    // The form's own fields open as fields to change like new ones.
+    void existingFieldsAreEditable()
     {
         auto w = openWindow(makePdf(0, true));
         QVERIFY(w);
         PageView *view = w->pageView();
-        QCOMPARE(view->existingFieldNames(), QSet<QString>({u"Name"_s}));
+        QCOMPARE(view->fields().size(), 1);
+        FieldItem *name = view->fields().at(0);
+        QCOMPARE(name->spec().name, u"Name"_s);
+        QVERIFY(!name->spec().origin.isNew());
+        // Its box as shown: 130 in, 792 - 758 = 34 down, 270 x 18.
+        expectNear(name->spec().rect, QRectF(130, 34, 270, 18), 0.01);
+        QVERIFY(view->undoStack()->isClean());
         QVERIFY(!view->nameAvailable(u"Name"_s, 0, FieldSpec::Kind::Text));
-        QVERIFY(!view->nameAvailable(u"Name.First"_s, 0, FieldSpec::Kind::Text));
+        QVERIFY(view->nameAvailable(u"Name"_s, name->id(), FieldSpec::Kind::Text));
+
+        // Move it, rename it, make it required; add one more.
+        FieldSpec changed = name->spec();
+        changed.rect.translate(0, 100);
+        changed.name = u"Full Name"_s;
+        changed.required = true;
+        view->changeField(name->id(), changed, u"test"_s);
+        view->placeField(FieldSpec::Kind::Text, 0, {200, 300});
+        const QString saved = m_dir.filePath(u"edited.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        const auto fields = doc->page(0)->formFields();
+        QCOMPARE(fields.size(), size_t(2));
+        Poppler::FormField *full = nullptr;
+        for (const auto &f : fields)
+            if (f->fullyQualifiedName() == u"Full Name"_s)
+                full = f.get();
+        QVERIFY(full);
+        expectNear(full->rect(), QRectF(130.0 / 612, 134.0 / 792, 270.0 / 612, 18.0 / 792), 0.003);
+
+        // Saving again works from the file as opened, so the field is still changed in
+        // place, not added twice.
+        QVERIFY(w->saveTo(saved));
+        QCOMPARE(Poppler::Document::loadFromData(readFile(saved))->page(0)->formFields().size(), size_t(2));
+
+        // Opened again (qpdf numbers the objects afresh when saving), it is still there.
+        auto again = openWindow(readFile(saved));
+        QVERIFY(again);
+        QCOMPARE(again->pageView()->fields().size(), 2);
+        QCOMPARE(again->pageView()->fields().at(0)->spec().name, u"Full Name"_s);
+        QVERIFY(again->pageView()->fields().at(0)->spec().required);
+
+        // Removing it removes it from the file.
+        again->pageView()->selectField(again->pageView()->fields().at(0)->id());
+        again->pageView()->removeSelected();
+        QVERIFY(again->saveTo(saved));
+        doc = Poppler::Document::loadFromData(readFile(saved));
+        QCOMPARE(doc->page(0)->formFields().size(), size_t(1));
+    }
+
+    // A field Blankett can't edit (a button) is shown, kept, and keeps its name.
+    void lockedFields()
+    {
+        QByteArray pdf;
+        {
+            QPDF q;
+            const QByteArray blank = makePdf();
+            q.processMemoryFile("t.pdf", blank.constData(), size_t(blank.size()));
+            QPDFObjectHandle page = QPDFPageDocumentHelper(q).getAllPages().at(0).getObjectHandle();
+            QPDFObjectHandle button = q.makeIndirectObject(QPDFObjectHandle::newDictionary({
+                {"/Type", QPDFObjectHandle::newName("/Annot")}, {"/Subtype", QPDFObjectHandle::newName("/Widget")}, {"/FT", QPDFObjectHandle::newName("/Btn")},
+                {"/Ff", QPDFObjectHandle::newInteger(1 << 16)}, {"/T", QPDFObjectHandle::newUnicodeString("Print")},
+                {"/Rect", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(400, 100, 480, 120))}, {"/P", page},
+            }));
+            page.replaceKey("/Annots", QPDFObjectHandle::newArray({button}));
+            q.getRoot().replaceKey("/AcroForm", QPDFObjectHandle::newDictionary({{"/Fields", QPDFObjectHandle::newArray({button})}}));
+            QPDFWriter writer(q);
+            writer.setOutputMemory();
+            writer.write();
+            auto buf = writer.getBufferSharedPointer();
+            pdf = QByteArray(reinterpret_cast<const char *>(buf->getBuffer()), qsizetype(buf->getSize()));
+        }
+        auto w = openWindow(pdf);
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        QVERIFY(view->fields().isEmpty());
+        QCOMPARE(view->lockedFieldNames(), QSet<QString>({u"Print"_s}));
+        QVERIFY(!view->nameAvailable(u"Print"_s, 0, FieldSpec::Kind::Text));
         view->placeField(FieldSpec::Kind::Text, 0, {200, 200});
-        const QString saved = m_dir.filePath(u"existing.pdf"_s);
+        const QString saved = m_dir.filePath(u"locked.pdf"_s);
         QVERIFY(w->saveTo(saved));
         std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
         QCOMPARE(doc->page(0)->formFields().size(), size_t(2));

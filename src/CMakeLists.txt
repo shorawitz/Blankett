@@ -4,9 +4,11 @@
 # PDF work with no window: shared by the app and its tests.
 add_library(blankettcore STATIC
     core/fieldcalc.cpp core/fieldcalc.h
+    core/fieldflags.h
     core/fieldformat.cpp core/fieldformat.h
     core/fieldscripts.cpp core/fieldscripts.h
     core/fieldspec.h
+    core/formreader.cpp core/formreader.h
     core/formwriter.cpp core/formwriter.h
     core/pagegeometry.cpp core/pagegeometry.h
     core/pdfpages.cpp core/pdfpages.h

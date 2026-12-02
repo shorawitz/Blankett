@@ -17,8 +17,12 @@ sibling that fills them in; keep the two consistent in style and behaviour.
 - **Kachet's reader is the contract.** `src/core/fieldformat.*` and `fieldcalc.*` are
   byte-for-byte copies of Kachet's. Every script Blankett writes must parse back through
   them as the same rule (`autotests/fieldscriptstest.cpp`). Change them in Kachet first.
-- **Nothing half done.** `FormWriter::addFields` checks every field before writing any
-  and returns no bytes on failure. Signed and encrypted PDFs are refused.
+- **Change a form's own fields key by key.** `FormWriter::writeForm` writes only what
+  differs from what `FormReader` read; it never rebuilds a field. A field's own
+  JavaScript (`customScripts`) is never rewritten. Fields `FormReader` locks are never
+  touched. When a field moves in the tree, it takes what it inherited with it.
+- **Nothing half done.** `FormWriter::addFields` and `writeForm` check every field before
+  writing any and return no bytes on failure. Signed and encrypted PDFs are refused.
 
 ## Conventions (same as Kachet)
 

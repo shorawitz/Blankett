@@ -32,4 +32,11 @@ struct Result {
 // there, and a name already used by another field (radio buttons excepted: buttons with
 // the same name are one group).
 Result addFields(const QByteArray &pdf, const QList<FieldSpec> &fields);
+
+// Makes the form's fields `fields`: the ones read from it (FormReader) that are listed
+// are changed in place where they differ, the ones not listed are removed, and the new
+// ones (no origin) are added. Fields FormReader locks are never touched. Only what
+// changed is written, so what Blankett doesn't model about a field stays as it was.
+// Fields that start calculating join the end of /CO; the others keep their place.
+Result writeForm(const QByteArray &pdf, const QList<FieldSpec> &fields);
 }
