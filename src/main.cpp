@@ -7,15 +7,32 @@
 #include <QCommandLineParser>
 #include <QElapsedTimer>
 #include <QIcon>
+#include <QLoggingCategory>
+
+#include <poppler-qt6.h>
 
 #include <KAboutData>
 #include <KLocalizedString>
 
 using namespace Qt::StringLiterals;
 
+// What Poppler says while drawing pages (a font the PDF doesn't embed, a damaged
+// object it worked around) is for whoever is looking into a PDF, not for everyone who
+// starts Blankett from a terminal: QT_LOGGING_RULES="blankett.poppler.debug=true" shows it.
+Q_LOGGING_CATEGORY(POPPLER_LOG, "blankett.poppler", QtWarningMsg)
+
+namespace
+{
+void popplerMessage(const QString &message, const QVariant &)
+{
+    qCDebug(POPPLER_LOG).noquote() << message;
+}
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    Poppler::setDebugErrorFunction(popplerMessage, QVariant());
     KLocalizedString::setApplicationDomain("blankett");
 
     KAboutData about(u"blankett"_s,

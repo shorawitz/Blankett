@@ -73,6 +73,11 @@ ctest --test-dir build   # tests (always off-screen)
 ./build/bin/blankett [file.pdf]
 ```
 
+What Poppler says while drawing pages (fonts a PDF doesn't embed, and so on) is hidden;
+`QT_LOGGING_RULES="blankett.poppler.debug=true"` shows it. Run from `build/`, the desktop
+portal says it can't find the app's ID: `cmake --install build` puts the desktop file in
+place.
+
 ## Using it
 
 1. **File > Open** a PDF: a printed form, or one with fields already, which you can
