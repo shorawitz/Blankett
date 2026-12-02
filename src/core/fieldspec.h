@@ -67,8 +67,10 @@ struct FieldSpec {
     FieldFormat::Rule format;
     FieldCalc::Calculation calculation;
 
-    QColor border = QColor(0, 0, 0);
-    QColor background; // invalid: none
+    // Invalid: none. A printed form has its own lines and boxes, so new fields have no
+    // border or background of their own unless asked for.
+    QColor border;
+    QColor background;
 
     // For a field read from the PDF: where it is, so saving changes it in place.
     FieldRef origin;

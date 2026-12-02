@@ -8,11 +8,13 @@ add_library(blankettcore STATIC
     core/fieldformat.cpp core/fieldformat.h
     core/fieldscripts.cpp core/fieldscripts.h
     core/fieldspec.h
+    core/fontmetrics.cpp core/fontmetrics.h
     core/formreader.cpp core/formreader.h
     core/formwriter.cpp core/formwriter.h
     core/pagegeometry.cpp core/pagegeometry.h
     core/pdfpages.cpp core/pdfpages.h
     core/qpdfbytes.h
+    core/textappearance.cpp core/textappearance.h
 )
 target_include_directories(blankettcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_link_libraries(blankettcore PUBLIC Qt6::Gui PkgConfig::QPDF PRIVATE KF6::I18n)
