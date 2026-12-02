@@ -23,6 +23,9 @@
 #include <QSet>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
 
 using namespace Qt::StringLiterals;
 
@@ -595,6 +598,10 @@ private:
             mk.replaceKey("/CA", text(u"4"_s)); // ZapfDingbats check mark
         if (f.kind == FieldSpec::Kind::Radio)
             mk.replaceKey("/CA", text(u"l"_s)); // ZapfDingbats filled circle
+        // On a turned page the field turns with it, so its text reads upright as shown,
+        // the way Acrobat makes fields there.
+        if (const int rotation = pageRotation(f.page))
+            mk.replaceKey("/R", QPDFObjectHandle::newInteger(rotation));
         target.replaceKey("/MK", mk);
         if (f.border.isValid())
             target.replaceKey("/BS", QPDFObjectHandle::newDictionary({{"/W", QPDFObjectHandle::newInteger(1)}, {"/S", name("/S")}}));
@@ -614,7 +621,7 @@ private:
         switch (f.kind) {
         case FieldSpec::Kind::CheckBox:
             field.replaceKey("/AS", f.checked ? nameOf(f.exportValue) : name("/Off"));
-            field.replaceKey("/AP", onOffAppearance(f, "4", 0.846));
+            field.replaceKey("/AP", onOffAppearance(f, "4", 0.846, rotationOf(field)));
             break;
         case FieldSpec::Kind::Text:
         case FieldSpec::Kind::ComboBox:
@@ -632,7 +639,7 @@ private:
         QPDFObjectHandle kid = m_pdf.makeIndirectObject(QPDFObjectHandle::newDictionary({{"/Parent", group}}));
         widgetKeys(kid, f);
         kid.replaceKey("/AS", f.checked ? nameOf(f.exportValue) : name("/Off"));
-        kid.replaceKey("/AP", onOffAppearance(f, "l", 0.791));
+        kid.replaceKey("/AP", onOffAppearance(f, "l", 0.791, rotationOf(kid)));
         group.getKey("/Kids").appendItem(kid);
         if (f.checked)
             group.replaceKey("/V", nameOf(f.exportValue));
@@ -640,10 +647,12 @@ private:
 
     // The /AP of a check box or radio button: the ZapfDingbats mark (`glyph`, `advance`
     // ems wide) centred in the box when on, nothing when off.
-    QPDFObjectHandle onOffAppearance(const FieldSpec &f, const char *glyph, double advance)
+    // `rotation` is the widget's /MK /R: the mark is drawn upright in the box as shown.
+    QPDFObjectHandle onOffAppearance(const FieldSpec &f, const char *glyph, double advance, int rotation)
     {
-        const double w = f.rect.width();
-        const double h = f.rect.height();
+        const bool quarter = rotation == 90 || rotation == 270;
+        const double w = quarter ? f.rect.height() : f.rect.width();
+        const double h = quarter ? f.rect.width() : f.rect.height();
         const double size = std::min(w, h) * 0.8;
         const double x = (w - advance * size) / 2;
         const double y = (h - 0.7 * size) / 2; // the marks stand about 0.7 em tall
@@ -654,6 +663,8 @@ private:
         on.getDict().replaceKey("/Resources", QPDFObjectHandle::newDictionary({{"/Font", QPDFObjectHandle::newDictionary({{"/ZaDb", zadb}})}}));
         QPDFObjectHandle off = m_pdf.newStream("");
         off.getDict().replaceKey("/BBox", box);
+        turn(on, rotation);
+        turn(off, rotation);
         return QPDFObjectHandle::newDictionary({{"/N", QPDFObjectHandle::newDictionary({{"/" + f.exportValue.toStdString(), on}, {"/Off", off}})}});
     }
 
@@ -670,11 +681,59 @@ private:
         const QString shown = f.kind == FieldSpec::Kind::Text ? FieldFormat::shown(f.format, f.value) : f.value;
         if (shown != f.value)
             field.replaceKey("/V", text(shown));
+        // qpdf lays the text out along the box's own axes. For a turned widget it is laid
+        // out in the box as shown (the sides swapped for a quarter turn), and the drawing
+        // is then turned to fit, as /MK /R asks.
+        const int rotation = rotationOf(widget);
+        const QPDFObjectHandle rect = widget.getKey("/Rect");
+        if (rotation == 90 || rotation == 270) {
+            const auto r = rect.getArrayAsRectangle();
+            widget.replaceKey("/Rect", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(r.llx, r.lly, r.llx + (r.ury - r.lly), r.lly + (r.urx - r.llx))));
+        }
         QPDFFormFieldObjectHelper helper(field);
         QPDFAnnotationObjectHelper annotation(widget);
         helper.generateAppearance(annotation);
+        widget.replaceKey("/Rect", rect);
         if (shown != f.value)
             field.replaceKey("/V", value);
+        if (QPDFObjectHandle normal = widget.getKey("/AP").getKey("/N"); normal.isStream())
+            turn(normal, rotation);
+    }
+
+    int pageRotation(int page)
+    {
+        const QPDFObjectHandle rotate = m_pages.at(size_t(page)).getAttribute("/Rotate", false);
+        return normalRotation(rotate.isNumber() ? rotate.getNumericValue() : 0);
+    }
+
+    static int rotationOf(QPDFObjectHandle widget)
+    {
+        const QPDFObjectHandle r = widget.getKey("/MK").getKey("/R");
+        return normalRotation(r.isNumber() ? r.getNumericValue() : 0);
+    }
+
+    static int normalRotation(double degrees)
+    {
+        const int quarter = int(std::lround(degrees / 90.0));
+        return ((quarter % 4) + 4) % 4 * 90;
+    }
+
+    // Turns an appearance `rotation` degrees counterclockwise; readers fit the turned box
+    // to the widget's /Rect, so no move is needed.
+    static void turn(QPDFObjectHandle stream, int rotation)
+    {
+        static const std::map<int, std::array<int, 4>> matrices = {{90, {0, 1, -1, 0}}, {180, {-1, 0, 0, -1}}, {270, {0, -1, 1, 0}}};
+        const auto m = matrices.find(rotation);
+        if (m == matrices.end()) {
+            stream.getDict().removeKey("/Matrix");
+            return;
+        }
+        QPDFObjectHandle matrix = QPDFObjectHandle::newArray();
+        for (int v : m->second)
+            matrix.appendItem(QPDFObjectHandle::newInteger(v));
+        matrix.appendItem(QPDFObjectHandle::newInteger(0));
+        matrix.appendItem(QPDFObjectHandle::newInteger(0));
+        stream.getDict().replaceKey("/Matrix", matrix);
     }
 
     QPDF &m_pdf;
