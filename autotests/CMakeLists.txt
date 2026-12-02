@@ -15,3 +15,11 @@ ecm_add_tests(
     formwritertest.cpp
     LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
 )
+
+# The design window, with its real actions, off-screen.
+ecm_add_test(designtest.cpp
+    ${CMAKE_SOURCE_DIR}/src/blankett.qrc
+    TEST_NAME designtest
+    LINK_LIBRARIES blankettui PkgConfig::QPDF PkgConfig::POPPLER_QT6 Qt6::Test
+)
+set_tests_properties(designtest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

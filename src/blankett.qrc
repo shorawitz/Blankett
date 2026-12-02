@@ -1,0 +1,9 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/kxmlgui5/blankett">
+    <file>blankettui.rc</file>
+  </qresource>
+  <qresource prefix="/icons">
+    <file alias="blankett.svg">../icons/sc-apps-io.github.shorawitz.Blankett.svg</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Blankett
+GenericName=PDF Form Designer
+Comment=Add fill-in fields to existing PDFs
+Exec=blankett %f
+Icon=io.github.shorawitz.Blankett
+MimeType=application/pdf;
+Categories=Qt;KDE;Office;
+Keywords=PDF;form;fields;AcroForm;designer;

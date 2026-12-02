@@ -1,0 +1,390 @@
+// SPDX-FileCopyrightText: 2026 David Christensen
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The design window: drawing fields with the mouse, changing them in the properties
+// panel, undo, and the saved file read back the way a viewer reads it.
+
+#include "fieldcalc.h"
+#include "fieldformat.h"
+#include "fielditem.h"
+#include "mainwindow.h"
+#include "pageview.h"
+#include "propertiespanel.h"
+
+#include <KLocalizedString>
+
+#include <QAction>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QUndoStack>
+
+#include <poppler-form.h>
+#include <poppler-link.h>
+#include <poppler-qt6.h>
+
+#include <qpdf/QPDF.hh>
+#include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFWriter.hh>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+// A one-page Letter form with printed labels; `rotate` turns the page, and with
+// `existingField` it already has one text field, "Name".
+QByteArray makePdf(int rotate = 0, bool existingField = false)
+{
+    QPDF pdf;
+    pdf.emptyPDF();
+    auto name = [](const char *n) { return QPDFObjectHandle::newName(n); };
+    QPDFObjectHandle helv = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary({{"/Type", name("/Font")}, {"/Subtype", name("/Type1")}, {"/BaseFont", name("/Helvetica")}}));
+    QPDFObjectHandle page = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary({
+        {"/Type", name("/Page")},
+        {"/MediaBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, 612, 792))},
+        {"/Resources", QPDFObjectHandle::newDictionary({{"/Font", QPDFObjectHandle::newDictionary({{"/F1", helv}})}})},
+        {"/Contents", pdf.newStream("BT /F1 11 Tf 72 700 Td (Quantity:) Tj ET 130 697 m 220 697 l S\n")},
+    }));
+    if (rotate)
+        page.replaceKey("/Rotate", QPDFObjectHandle::newInteger(rotate));
+    if (existingField) {
+        QPDFObjectHandle field = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary({
+            {"/Type", name("/Annot")}, {"/Subtype", name("/Widget")}, {"/FT", name("/Tx")}, {"/T", QPDFObjectHandle::newUnicodeString("Name")},
+            {"/Rect", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(130, 740, 400, 758))}, {"/DA", QPDFObjectHandle::newUnicodeString("/Helv 0 Tf 0 g")},
+            {"/F", QPDFObjectHandle::newInteger(4)}, {"/P", page},
+        }));
+        page.replaceKey("/Annots", QPDFObjectHandle::newArray({field}));
+        pdf.getRoot().replaceKey("/AcroForm", QPDFObjectHandle::newDictionary({{"/Fields", QPDFObjectHandle::newArray({field})}}));
+    }
+    QPDFPageDocumentHelper(pdf).addPage(QPDFPageObjectHelper(page), false);
+    QPDFWriter w(pdf);
+    w.setOutputMemory();
+    w.write();
+    auto buf = w.getBufferSharedPointer();
+    return QByteArray(reinterpret_cast<const char *>(buf->getBuffer()), qsizetype(buf->getSize()));
+}
+
+QString writeFile(const QTemporaryDir &dir, const QString &name, const QByteArray &bytes)
+{
+    const QString path = dir.filePath(name);
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly))
+        f.write(bytes);
+    return path;
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+QString script(Poppler::FormField *f, Poppler::FormField::AdditionalActionType type)
+{
+    const std::unique_ptr<Poppler::Link> link = f->additionalAction(type);
+    auto *js = dynamic_cast<Poppler::LinkJavaScript *>(link.get());
+    return js ? js->script() : QString();
+}
+
+// Drags from one point of page 0 to another with the left button.
+void drag(PageView *view, QPointF from, QPointF to)
+{
+    QWidget *vp = view->viewport();
+    QTest::mousePress(vp, Qt::LeftButton, {}, view->viewPosOf(0, from));
+    QMouseEvent move(QEvent::MouseMove, view->viewPosOf(0, to), vp->mapToGlobal(view->viewPosOf(0, to)), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(vp, &move);
+    QTest::mouseRelease(vp, Qt::LeftButton, {}, view->viewPosOf(0, to));
+}
+
+void expectNear(const QRectF &actual, const QRectF &expected, qreal tolerance = 1.5)
+{
+    QVERIFY2(std::abs(actual.left() - expected.left()) < tolerance && std::abs(actual.top() - expected.top()) < tolerance
+                 && std::abs(actual.width() - expected.width()) < tolerance && std::abs(actual.height() - expected.height()) < tolerance,
+             qPrintable(u"got %1,%2 %3x%4, want %5,%6 %7x%8"_s.arg(actual.left())
+                            .arg(actual.top())
+                            .arg(actual.width())
+                            .arg(actual.height())
+                            .arg(expected.left())
+                            .arg(expected.top())
+                            .arg(expected.width())
+                            .arg(expected.height())));
+}
+} // namespace
+
+class DesignTest : public QObject
+{
+    Q_OBJECT
+
+    QTemporaryDir m_dir;
+
+    std::unique_ptr<MainWindow> openWindow(const QByteArray &pdf)
+    {
+        auto w = std::make_unique<MainWindow>();
+        w->resize(1100, 900);
+        w->show();
+        if (!w->openFile(writeFile(m_dir, u"form.pdf"_s, pdf)))
+            return nullptr;
+        QApplication::processEvents();
+        return w;
+    }
+
+private Q_SLOTS:
+    void initTestCase()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        // The window finds its menus (blankettui.rc) under the app's name.
+        QCoreApplication::setApplicationName(u"blankett"_s);
+        KLocalizedString::setApplicationDomain("blankett");
+        QVERIFY(m_dir.isValid());
+    }
+
+    void drawWithTheMouse()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+
+        // A drag draws the box dragged...
+        w->toolAction(FieldSpec::Kind::Text)->trigger();
+        QCOMPARE(view->tool(), std::optional(FieldSpec::Kind::Text));
+        drag(view, {130, 80}, {230, 98});
+        QCOMPARE(view->fields().size(), 1);
+        FieldItem *text = view->fields().at(0);
+        QCOMPARE(text->spec().kind, FieldSpec::Kind::Text);
+        QCOMPARE(text->spec().name, u"Text1"_s);
+        expectNear(text->spec().rect, QRectF(130, 80, 100, 18));
+        // ...and the tool goes back to selecting, with the new field selected.
+        QVERIFY(!view->tool());
+        QVERIFY(w->toolAction(FieldSpec::Kind::Text)->isEnabled());
+        QCOMPARE(view->selectedField(), text);
+
+        // A click places the usual size, centred on it.
+        w->toolAction(FieldSpec::Kind::CheckBox)->trigger();
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->viewPosOf(0, {300, 300}));
+        QCOMPARE(view->fields().size(), 2);
+        const QSizeF usual = PageView::usualSize(FieldSpec::Kind::CheckBox);
+        expectNear(view->fields().at(1)->spec().rect, QRectF(QPointF(300, 300) - QPointF(usual.width() / 2, usual.height() / 2), usual));
+        QCOMPARE(view->fields().at(1)->spec().name, u"Check Box1"_s);
+
+        // Dragging a field moves it; its corner resizes it.
+        FieldItem *box = view->fields().at(1);
+        const QPointF centre = box->spec().rect.center();
+        drag(view, centre, centre + QPointF(50, 20));
+        expectNear(box->spec().rect, box->spec().rect.translated(centre + QPointF(50, 20) - box->spec().rect.center()), 1);
+        QVERIFY((box->spec().rect.center() - (centre + QPointF(50, 20))).manhattanLength() < 2);
+        view->undoStack()->undo();
+        QCOMPARE(box->spec().rect.center(), centre);
+
+        // Escape puts a picked tool down.
+        w->toolAction(FieldSpec::Kind::Radio)->trigger();
+        QTest::keyClick(view, Qt::Key_Escape);
+        QVERIFY(!view->tool());
+    }
+
+    void undoAndRedo()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        const int id = view->placeField(FieldSpec::Kind::Text, 0, {200, 200});
+        const QRectF placed = view->field(id)->spec().rect;
+        view->setFocus();
+        QTest::keyClick(view, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(view->field(id)->spec().rect, placed.translated(10, 0));
+        QVERIFY(!view->undoStack()->isClean());
+        view->undoStack()->undo();
+        QCOMPARE(view->field(id)->spec().rect, placed);
+        view->undoStack()->undo();
+        QVERIFY(!view->field(id));
+        view->undoStack()->redo();
+        QVERIFY(view->field(id));
+        QCOMPARE(view->field(id)->spec().rect, placed);
+
+        view->selectField(id);
+        view->removeSelected();
+        QVERIFY(!view->field(id));
+        view->undoStack()->undo();
+        QVERIFY(view->field(id));
+    }
+
+    // Formats, a range, required, and a calculation set in the panel, then saved and read
+    // back with Poppler: the scripts are the ones Kachet's reader understands.
+    void propertiesAreSaved()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        PropertiesPanel *panel = w->propertiesPanel();
+
+        const int qty = view->drawField(FieldSpec::Kind::Text, 0, QRectF(130, 80, 90, 18));
+        QCOMPARE(view->selectedField()->id(), qty);
+        panel->nameEdit()->setText(u"Qty"_s);
+        Q_EMIT panel->nameEdit()->editingFinished();
+        QCOMPARE(view->field(qty)->spec().name, u"Qty"_s);
+        panel->formatCombo()->setCurrentIndex(1); // Number
+        Q_EMIT panel->formatCombo()->activated(1);
+        panel->decimalsSpin()->setValue(0);
+        panel->requiredCheck()->setChecked(true);
+        QCOMPARE(view->field(qty)->spec().format.kind, FieldFormat::Rule::Kind::Number);
+        QCOMPARE(view->field(qty)->spec().format.decimals, 0);
+        QVERIFY(view->field(qty)->spec().required);
+
+        const int price = view->drawField(FieldSpec::Kind::Text, 0, QRectF(250, 80, 90, 18));
+        panel->nameEdit()->setText(u"Price"_s);
+        Q_EMIT panel->nameEdit()->editingFinished();
+        panel->formatCombo()->setCurrentIndex(1);
+        Q_EMIT panel->formatCombo()->activated(1);
+        panel->currencyEdit()->setText(u"$"_s);
+        Q_EMIT panel->currencyEdit()->editingFinished();
+        QCOMPARE(view->field(price)->spec().format.currency, u"$"_s);
+
+        // A total by formula, and a sum picked from the list.
+        const int total = view->drawField(FieldSpec::Kind::Text, 0, QRectF(250, 110, 90, 18));
+        panel->nameEdit()->setText(u"Total"_s);
+        Q_EMIT panel->nameEdit()->editingFinished();
+        panel->calculationCombo()->setCurrentIndex(6);
+        Q_EMIT panel->calculationCombo()->activated(6);
+        panel->notationEdit()->setText(u"Qty * Price"_s);
+        Q_EMIT panel->notationEdit()->editingFinished();
+        QCOMPARE(view->field(total)->spec().calculation.kind, FieldCalc::Calculation::Kind::Notation);
+
+        const int both = view->drawField(FieldSpec::Kind::Text, 0, QRectF(250, 140, 90, 18));
+        panel->nameEdit()->setText(u"Both"_s);
+        Q_EMIT panel->nameEdit()->editingFinished();
+        panel->calculationCombo()->setCurrentIndex(1); // Sum of
+        Q_EMIT panel->calculationCombo()->activated(1);
+        QListWidget *list = panel->calculationFields();
+        for (int i = 0; i < list->count(); ++i)
+            if (list->item(i)->text() == u"Qty"_s || list->item(i)->text() == u"Total"_s)
+                list->item(i)->setCheckState(Qt::Checked);
+        QCOMPARE(view->field(both)->spec().calculation.fields, QStringList({u"Qty"_s, u"Total"_s}));
+
+        // A name already taken is refused, and the field keeps its own.
+        panel->nameEdit()->setText(u"Qty"_s);
+        Q_EMIT panel->nameEdit()->editingFinished();
+        QCOMPARE(view->field(both)->spec().name, u"Both"_s);
+        QCOMPARE(panel->nameEdit()->text(), u"Both"_s);
+
+        const QString saved = m_dir.filePath(u"designed.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        QVERIFY(view->undoStack()->isClean());
+
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        QVERIFY(doc);
+        std::unique_ptr<Poppler::Page> page = doc->page(0);
+        QHash<QString, Poppler::FormField *> byName;
+        const auto fields = page->formFields();
+        for (const auto &f : fields)
+            byName.insert(f->fullyQualifiedName(), f.get());
+        QCOMPARE(byName.size(), 4);
+        Poppler::FormField *q = byName.value(u"Qty"_s);
+        const FieldFormat::Rule rule =
+            FieldFormat::parse(script(q, Poppler::FormField::FieldModified), script(q, Poppler::FormField::FormatField), script(q, Poppler::FormField::ValidateField));
+        QCOMPARE(rule.kind, FieldFormat::Rule::Kind::Number);
+        QCOMPARE(rule.decimals, 0);
+        const FieldCalc::Calculation calc = FieldCalc::parse(script(byName.value(u"Total"_s), Poppler::FormField::CalculateField));
+        QCOMPARE(calc.expression, u"Qty * Price"_s);
+        const FieldCalc::Calculation sum = FieldCalc::parse(script(byName.value(u"Both"_s), Poppler::FormField::CalculateField));
+        QCOMPARE(sum.operation, u"SUM"_s);
+        QCOMPARE(sum.fields, QStringList({u"Qty"_s, u"Total"_s}));
+        // Where it was drawn: 130 points in, 80 down a 792-point page, 90 x 18.
+        expectNear(q->rect(), QRectF(130.0 / 612, 80.0 / 792, 90.0 / 612, 18.0 / 792), 0.003);
+
+        // The calculation order is the order the fields were made in.
+        QPDF pdf;
+        const QByteArray bytes = readFile(saved);
+        pdf.processMemoryFile("t.pdf", bytes.constData(), size_t(bytes.size()));
+        QPDFObjectHandle co = pdf.getRoot().getKey("/AcroForm").getKey("/CO");
+        QCOMPARE(co.getArrayNItems(), 2);
+        QCOMPARE(co.getArrayItem(0).getKey("/T").getUTF8Value(), std::string("Total"));
+        QCOMPARE(co.getArrayItem(1).getKey("/T").getUTF8Value(), std::string("Both"));
+        // The page is the same bytes.
+        QCOMPARE(QPDFPageDocumentHelper(pdf).getAllPages().at(0).getObjectHandle().getKey("/Contents").getStreamData(qpdf_dl_all)->getSize(),
+                 size_t(strlen("BT /F1 11 Tf 72 700 Td (Quantity:) Tj ET 130 697 m 220 697 l S\n")));
+
+        if (const QByteArray grab = qgetenv("BLANKETT_GRAB"); !grab.isEmpty()) {
+            view->selectField(total);
+            QTest::qWait(200); // the pages are drawn a moment after showing
+            w->grab().save(QString::fromLocal8Bit(grab));
+        }
+    }
+
+    // Saving twice writes the opened file plus the fields once, not twice.
+    void savingAgainDoesNotStack()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        w->pageView()->placeField(FieldSpec::Kind::Text, 0, {200, 200});
+        const QString saved = m_dir.filePath(u"again.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        QVERIFY(w->saveTo(saved));
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        QCOMPARE(doc->page(0)->formFields().size(), size_t(1));
+        QCOMPARE(w->suggestedSavePath(), saved);
+    }
+
+    // On a page turned a quarter, the field lands where it was drawn as shown.
+    void rotatedPage()
+    {
+        auto w = openWindow(makePdf(90));
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        QCOMPARE(view->pageSize(0), QSizeF(792, 612));
+        view->drawField(FieldSpec::Kind::Text, 0, QRectF(100, 50, 200, 20));
+        const QList<FieldSpec> specs = w->fieldsToWrite();
+        // Shown (x, y) on a page turned 90° clockwise is user (y, x) from the bottom left.
+        expectNear(specs.at(0).rect, QRectF(50, 100, 20, 200));
+        const QString saved = m_dir.filePath(u"rotated.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        const auto fields = doc->page(0)->formFields();
+        QCOMPARE(fields.size(), size_t(1));
+        // Poppler gives the box of a field on a turned page flipped (negative width).
+        expectNear(fields.front()->rect().normalized(), QRectF(100.0 / 792, 50.0 / 612, 200.0 / 792, 20.0 / 612), 0.003);
+    }
+
+    // The form's own fields are kept, shown, and their names can't be reused.
+    void existingFields()
+    {
+        auto w = openWindow(makePdf(0, true));
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        QCOMPARE(view->existingFieldNames(), QSet<QString>({u"Name"_s}));
+        QVERIFY(!view->nameAvailable(u"Name"_s, 0, FieldSpec::Kind::Text));
+        QVERIFY(!view->nameAvailable(u"Name.First"_s, 0, FieldSpec::Kind::Text));
+        view->placeField(FieldSpec::Kind::Text, 0, {200, 200});
+        const QString saved = m_dir.filePath(u"existing.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        QCOMPARE(doc->page(0)->formFields().size(), size_t(2));
+    }
+
+    void radioButtonsShareAName()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        const int a = view->placeField(FieldSpec::Kind::Radio, 0, {100, 300});
+        const int b = view->placeField(FieldSpec::Kind::Radio, 0, {140, 300});
+        QVERIFY(view->nameAvailable(view->field(a)->spec().name, b, FieldSpec::Kind::Radio));
+        QVERIFY(!view->nameAvailable(view->field(a)->spec().name, b, FieldSpec::Kind::Text));
+        FieldSpec second = view->field(b)->spec();
+        second.name = view->field(a)->spec().name;
+        second.exportValue = u"Choice2"_s;
+        view->changeField(b, second, u"test"_s);
+        const QString saved = m_dir.filePath(u"radio.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        const auto fields = doc->page(0)->formFields();
+        QCOMPARE(fields.size(), size_t(2));
+        QCOMPARE(fields.at(0)->fullyQualifiedName(), fields.at(1)->fullyQualifiedName());
+    }
+};
+
+QTEST_MAIN(DesignTest)
+#include "designtest.moc"

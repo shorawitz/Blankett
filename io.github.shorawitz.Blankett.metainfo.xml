@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 David Christensen -->
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.shorawitz.Blankett</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Blankett</name>
+  <summary>Add fill-in fields to existing PDFs</summary>
+  <description>
+    <p>Blankett turns a printed PDF form into one that can be filled in: add text fields, check boxes, radio buttons, lists and signature fields, with formats, checks, required fields and calculations.</p>
+    <p>The pages are never drawn again, so the form looks exactly as it did, and the fields work in Acrobat, Okular and Kachet alike.</p>
+  </description>
+  <launchable type="desktop-id">io.github.shorawitz.Blankett.desktop</launchable>
+  <url type="homepage">https://github.com/shorawitz/Blankett</url>
+  <developer id="io.github.shorawitz">
+    <name>David Christensen</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+</component>

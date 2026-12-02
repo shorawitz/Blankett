@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 David Christensen -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!DOCTYPE gui SYSTEM "kpartgui.dtd">
+<gui name="blankett" version="1">
+  <MenuBar>
+    <Menu name="edit">
+      <Action name="remove_field"/>
+    </Menu>
+    <Menu name="view">
+      <Action name="show_properties"/>
+    </Menu>
+    <Menu name="insert">
+      <text>&amp;Insert</text>
+      <Action name="tool_select"/>
+      <Separator/>
+      <Action name="add_text_field"/>
+      <Action name="add_check_box"/>
+      <Action name="add_radio_button"/>
+      <Action name="add_drop_down"/>
+      <Action name="add_list_box"/>
+      <Action name="add_signature_field"/>
+    </Menu>
+  </MenuBar>
+  <ToolBar name="mainToolBar">
+    <text>Main Toolbar</text>
+    <Action name="tool_select"/>
+    <Action name="add_text_field"/>
+    <Action name="add_check_box"/>
+    <Action name="add_radio_button"/>
+    <Action name="add_drop_down"/>
+    <Action name="add_list_box"/>
+    <Action name="add_signature_field"/>
+    <Separator/>
+    <Action name="view_zoom_out"/>
+    <Action name="view_zoom_in"/>
+  </ToolBar>
+</gui>
