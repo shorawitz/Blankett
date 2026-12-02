@@ -90,3 +90,18 @@ ctest --test-dir build   # tests (always off-screen)
    it adds up. A form's own order is kept, and grey fields keep their places in it.
 5. **Save** writes a copy (`form-form.pdf` for `form.pdf`) unless you choose otherwise;
    saving again writes the opened file plus the fields, never the fields twice.
+
+## Known limits
+
+- Push buttons, a field shown in more than one place, and lists whose items have separate
+  export values are shown in grey and kept as they are, not edited.
+- Signed and encrypted PDFs are refused: changing them would break the signatures, or
+  needs the password.
+- Blankett draws field text in the standard fonts and in a form's own simple fonts. Text
+  in a form's own composite (Type 0) fonts is drawn by qpdf instead, which doesn't align
+  it. Characters outside Windows-1252 show as “?” until the field is filled in.
+- On a turned page, Poppler (Okular, Kachet) draws a list box sideways once an item is
+  chosen there. Blankett's own drawing is upright, and text fields and drop-downs stay
+  upright when filled.
+- What Blankett writes is checked by reading it back with Poppler, as Okular and Kachet
+  do, and with Kachet's own reader. It hasn't yet been checked in Acrobat.

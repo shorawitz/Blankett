@@ -23,6 +23,12 @@ ecm_add_tests(
     LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
 )
 
+# A form Blankett made, filled in with Poppler as Kachet and Okular fill one.
+ecm_add_tests(
+    filltest.cpp
+    LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
+)
+
 # A form's own fields read back and changed in place.
 ecm_add_tests(
     formedittest.cpp
