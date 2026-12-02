@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 David Christensen
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+include(ECMAddTests)
+find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test)
+
+# What Blankett writes, read back with Kachet's reader.
+ecm_add_tests(
+    fieldscriptstest.cpp
+    LINK_LIBRARIES blankettcore KF6::I18n Qt6::Test
+)
+
+# The written PDF, read the way a viewer reads it (Poppler) and checked with qpdf.
+ecm_add_tests(
+    formwritertest.cpp
+    LINK_LIBRARIES blankettcore PkgConfig::POPPLER_QT6 Qt6::Test
+)
