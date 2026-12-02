@@ -23,6 +23,7 @@ class QStackedWidget;
 
 // The selected field's properties: its name and flags, and by kind its format, checks,
 // calculation, list items or export value. Every change is one undo step on the view.
+class KColorButton;
 class PropertiesPanel : public QWidget
 {
     Q_OBJECT
@@ -43,6 +44,10 @@ public:
     QSpinBox *decimalsSpin() const { return m_decimals; }
     QLineEdit *currencyEdit() const { return m_currency; }
     QPlainTextEdit *optionsEdit() const { return m_options; }
+    QCheckBox *borderCheck() const { return m_hasBorder; }
+    KColorButton *borderButton() const { return m_border; }
+    QCheckBox *backgroundCheck() const { return m_hasBackground; }
+    KColorButton *backgroundButton() const { return m_background; }
 
 Q_SIGNALS:
     // "Change…" next to where the field comes in the calculation order.
@@ -79,6 +84,11 @@ private:
     QLineEdit *m_tooltip;
     QCheckBox *m_required;
     QCheckBox *m_readOnly;
+    // A tick for having one, and its colour.
+    QCheckBox *m_hasBorder;
+    KColorButton *m_border;
+    QCheckBox *m_hasBackground;
+    KColorButton *m_background;
 
     QGroupBox *m_textBox;
     QLineEdit *m_value;

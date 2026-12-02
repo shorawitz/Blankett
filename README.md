@@ -80,7 +80,8 @@ ctest --test-dir build   # tests (always off-screen)
 2. Pick a kind of field in the toolbar, then drag a box on the page, or click for the
    usual size. Drag a field to move it, its corner to resize it; arrow keys nudge it
    (Shift for 10 points).
-3. Set the selected field's properties on the right: name, tooltip, required, and by kind
+3. Set the selected field's properties on the right: name, tooltip, required, a border
+   and background colour (none unless you ask: a printed form has its own lines), and by kind
    its format (money, dates, ZIP codes…), range, calculation (a sum of fields, or a
    formula such as `Qty * Price`), list items, or value when ticked. Radio buttons with
    the same name are one group.

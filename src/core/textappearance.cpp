@@ -113,11 +113,7 @@ QByteArray content(const Input &in, const FontMetrics::Font &font)
     const double w = in.box.width();
     const double h = in.box.height();
     const double bw = in.border.isValid() ? 1 : 0;
-    QByteArray out;
-    if (in.background.isValid())
-        out += colourOperator(in.background, false) + " 0 0 " + num(w) + ' ' + num(h) + " re f\n";
-    if (bw > 0)
-        out += colourOperator(in.border, true) + ' ' + num(bw) + " w " + num(bw / 2) + ' ' + num(bw / 2) + ' ' + num(w - bw) + ' ' + num(h - bw) + " re S\n";
+    QByteArray out = frame(in.box, in.border, in.background);
 
     // The text goes inside the border and padding, clipped there.
     const double left = bw + Padding;
@@ -188,5 +184,38 @@ QByteArray content(const Input &in, const FontMetrics::Font &font)
     const double y = (h - lineHeight * size) / 2 - font.descent * size;
     show(size, alignedX(in.align, left, right, font.width(codes, size)), y, codes);
     return out + "Q\nEMC\n";
+}
+
+QByteArray frame(QSizeF box, const QColor &border, const QColor &background, bool round)
+{
+    const double w = box.width();
+    const double h = box.height();
+    const double bw = border.isValid() ? 1 : 0;
+    QByteArray out;
+    if (!round) {
+        if (background.isValid())
+            out += colourOperator(background, false) + " 0 0 " + num(w) + ' ' + num(h) + " re f\n";
+        if (bw > 0)
+            out += colourOperator(border, true) + ' ' + num(bw) + " w " + num(bw / 2) + ' ' + num(bw / 2) + ' ' + num(w - bw) + ' ' + num(h - bw) + " re S\n";
+        return out;
+    }
+    // A circle in the middle of the box, from four Bézier quarters.
+    auto circle = [&](double r) {
+        const double cx = w / 2;
+        const double cy = h / 2;
+        const double k = r * 0.5523; // the control points' distance for a quarter circle
+        auto p = [](double x, double y) {
+            return num(x) + ' ' + num(y);
+        };
+        return p(cx + r, cy) + " m\n" + p(cx + r, cy + k) + ' ' + p(cx + k, cy + r) + ' ' + p(cx, cy + r) + " c\n" + p(cx - k, cy + r) + ' '
+            + p(cx - r, cy + k) + ' ' + p(cx - r, cy) + " c\n" + p(cx - r, cy - k) + ' ' + p(cx - k, cy - r) + ' ' + p(cx, cy - r) + " c\n" + p(cx + k, cy - r)
+            + ' ' + p(cx + r, cy - k) + ' ' + p(cx + r, cy) + " c\n";
+    };
+    const double r = std::min(w, h) / 2;
+    if (background.isValid())
+        out += colourOperator(background, false) + '\n' + circle(r) + "f\n";
+    if (bw > 0)
+        out += colourOperator(border, true) + ' ' + num(bw) + " w\n" + circle(r - bw / 2) + "S\n";
+    return out;
 }
 }

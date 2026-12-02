@@ -63,11 +63,19 @@ void FieldItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidg
 {
     const QRectF r = rect();
     const QColor blue(61, 174, 233); // Breeze highlight
+    // The field's own background and border, as it will print, under the designer's tint.
+    if (m_spec.background.isValid())
+        painter->fillRect(r, m_spec.background);
     painter->setPen(QPen(isSelected() ? blue.darker(140) : blue, 0));
     QColor fill = blue;
     fill.setAlphaF(isSelected() ? 0.35 : 0.2);
     painter->setBrush(fill);
     painter->drawRect(r);
+    if (m_spec.border.isValid()) {
+        painter->setPen(QPen(m_spec.border, 1)); // 1 point, inside the box, as written
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+    }
     if (m_spec.required) {
         painter->setPen(QPen(QColor(218, 68, 83), 0));
         painter->setBrush(Qt::NoBrush);

@@ -171,6 +171,15 @@ bool isSigned(QPDFObjectHandle kids, bool parentIsSig = false, int depth = 0)
     return false;
 }
 
+// The marks Acrobat offers for check boxes and radio buttons, ZapfDingbats characters
+// (/MK /CA), and how wide each is in ems (the font's metrics).
+double markAdvance(const std::string &glyph)
+{
+    static const std::map<std::string, double> advances{{"4", 0.846}, {"8", 0.677}, {"H", 0.816}, {"l", 0.791}, {"n", 0.761}, {"u", 0.788}};
+    const auto a = advances.find(glyph);
+    return a == advances.end() ? 0 : a->second;
+}
+
 // The field with partial name `part` in `kids` (the form's /Fields or a field's /Kids).
 QPDFObjectHandle findIn(QPDFObjectHandle kids, const QString &part)
 {
@@ -473,6 +482,26 @@ public:
                     mk.removeKey(key);
             }
             redraw = true;
+            // A border is drawn 1 point wide, solid, unless the field says otherwise.
+            if (s.border.isValid() && !widget.getKey("/BS").isDictionary())
+                widget.replaceKey("/BS", QPDFObjectHandle::newDictionary({{"/W", QPDFObjectHandle::newInteger(1)}, {"/S", name("/S")}}));
+            if (s.kind == Kind::CheckBox || s.kind == Kind::Radio) {
+                // Drawn again with the field's own mark; a mark Blankett doesn't know is
+                // left as the form drew it, for readers to draw from /MK.
+                const QPDFObjectHandle ca = mk.getKey("/CA");
+                const std::string glyph = ca.isString() ? ca.getStringValue() : s.kind == Kind::Radio ? "l" : "4";
+                if (markAdvance(glyph) > 0) {
+                    QPDFObjectHandle ap = widget.getKey("/AP");
+                    if (!ap.isDictionary()) {
+                        ap = QPDFObjectHandle::newDictionary();
+                        widget.replaceKey("/AP", ap);
+                    }
+                    ap.replaceKey("/N", onOffAppearance(s, glyph, rotationOf(widget)).getKey("/N"));
+                    ap.removeKey("/D"); // the pressed look, in the old colours
+                }
+            } else if (s.kind == Kind::Signature && !field.getKey("/V").isDictionary()) {
+                widget.replaceKey("/AP", QPDFObjectHandle::newDictionary({{"/N", frameAppearance(s, rotationOf(widget))}}));
+            }
         }
         if (redraw && (s.kind == Kind::Text || s.kind == Kind::ComboBox || s.kind == Kind::ListBox))
             textAppearance(field, widget, s);
@@ -661,7 +690,7 @@ private:
         switch (f.kind) {
         case FieldSpec::Kind::CheckBox:
             field.replaceKey("/AS", f.checked ? nameOf(f.exportValue) : name("/Off"));
-            field.replaceKey("/AP", onOffAppearance(f, "4", 0.846, rotationOf(field)));
+            field.replaceKey("/AP", onOffAppearance(f, "4", rotationOf(field)));
             break;
         case FieldSpec::Kind::Text:
         case FieldSpec::Kind::ComboBox:
@@ -669,6 +698,10 @@ private:
             textAppearance(field, f);
             break;
         case FieldSpec::Kind::Signature:
+            // Empty until signed: only its background and border, if it has them.
+            if (f.border.isValid() || f.background.isValid())
+                field.replaceKey("/AP", QPDFObjectHandle::newDictionary({{"/N", frameAppearance(f, rotationOf(field))}}));
+            break;
         case FieldSpec::Kind::Radio:
             break;
         }
@@ -679,33 +712,51 @@ private:
         QPDFObjectHandle kid = m_pdf.makeIndirectObject(QPDFObjectHandle::newDictionary({{"/Parent", group}}));
         widgetKeys(kid, f);
         kid.replaceKey("/AS", f.checked ? nameOf(f.exportValue) : name("/Off"));
-        kid.replaceKey("/AP", onOffAppearance(f, "l", 0.791, rotationOf(kid)));
+        kid.replaceKey("/AP", onOffAppearance(f, "l", rotationOf(kid)));
         group.getKey("/Kids").appendItem(kid);
         if (f.checked)
             group.replaceKey("/V", nameOf(f.exportValue));
     }
 
-    // The /AP of a check box or radio button: the ZapfDingbats mark (`glyph`, `advance`
-    // ems wide) centred in the box when on, nothing when off.
-    // `rotation` is the widget's /MK /R: the mark is drawn upright in the box as shown.
-    QPDFObjectHandle onOffAppearance(const FieldSpec &f, const char *glyph, double advance, int rotation)
+    // The box of a widget's appearance: its /Rect, sides swapped for a quarter turn.
+    static QSizeF shownSize(const FieldSpec &f, int rotation)
     {
         const bool quarter = rotation == 90 || rotation == 270;
-        const double w = quarter ? f.rect.height() : f.rect.width();
-        const double h = quarter ? f.rect.width() : f.rect.height();
+        return quarter ? f.rect.size().transposed() : f.rect.size();
+    }
+
+    // The /AP of a check box or radio button: its background and border (a circle for a
+    // radio button), with the ZapfDingbats mark `glyph` centred in the box when on.
+    // `rotation` is the widget's /MK /R: the mark is drawn upright in the box as shown.
+    QPDFObjectHandle onOffAppearance(const FieldSpec &f, const std::string &glyph, int rotation)
+    {
+        const QSizeF shown = shownSize(f, rotation);
+        const double w = shown.width();
+        const double h = shown.height();
         const double size = std::min(w, h) * 0.8;
-        const double x = (w - advance * size) / 2;
+        const double x = (w - markAdvance(glyph) * size) / 2;
         const double y = (h - 0.7 * size) / 2; // the marks stand about 0.7 em tall
         const QPDFObjectHandle box = QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, w, h));
         const QPDFObjectHandle zadb = m_acroForm.getKey("/DR").getKey("/Font").getKey("/ZaDb");
-        QPDFObjectHandle on = m_pdf.newStream("q 0 g BT /ZaDb " + num(size) + " Tf " + num(x) + " " + num(y) + " Td (" + glyph + ") Tj ET Q\n");
+        const QByteArray frame = TextAppearance::frame(shown, f.border, f.background, f.kind == FieldSpec::Kind::Radio);
+        QPDFObjectHandle on = m_pdf.newStream(frame.toStdString() + "q 0 g BT /ZaDb " + num(size) + " Tf " + num(x) + " " + num(y) + " Td (" + glyph + ") Tj ET Q\n");
         on.getDict().replaceKey("/BBox", box);
         on.getDict().replaceKey("/Resources", QPDFObjectHandle::newDictionary({{"/Font", QPDFObjectHandle::newDictionary({{"/ZaDb", zadb}})}}));
-        QPDFObjectHandle off = m_pdf.newStream("");
+        QPDFObjectHandle off = m_pdf.newStream(frame.toStdString());
         off.getDict().replaceKey("/BBox", box);
         turn(on, rotation);
         turn(off, rotation);
         return QPDFObjectHandle::newDictionary({{"/N", QPDFObjectHandle::newDictionary({{"/" + f.exportValue.toStdString(), on}, {"/Off", off}})}});
+    }
+
+    // An appearance of only the field's background and border (a signature not yet signed).
+    QPDFObjectHandle frameAppearance(const FieldSpec &f, int rotation)
+    {
+        const QSizeF shown = shownSize(f, rotation);
+        QPDFObjectHandle n = m_pdf.newStream(TextAppearance::frame(shown, f.border, f.background).toStdString());
+        n.getDict().replaceKey("/BBox", QPDFObjectHandle::newArray(QPDFObjectHandle::Rectangle(0, 0, shown.width(), shown.height())));
+        turn(n, rotation);
+        return n;
     }
 
     // The text and choice appearances: a formatted value is drawn as the format shows it

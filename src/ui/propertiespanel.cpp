@@ -6,6 +6,7 @@
 #include "fielditem.h"
 #include "pageview.h"
 
+#include <KColorButton>
 #include <KLocalizedString>
 #include <KMessageWidget>
 
@@ -119,6 +120,28 @@ PropertiesPanel::PropertiesPanel(PageView *view, QWidget *parent)
     general->addRow(i18nc("@label:textbox", "Tooltip:"), m_tooltip);
     general->addRow(QString(), m_required);
     general->addRow(QString(), m_readOnly);
+    // A printed form has its own lines, so a field has neither unless asked for.
+    auto colourRow = [&](const QString &label, const QString &check, const QColor &start, QCheckBox *&tick, KColorButton *&button) {
+        auto *row = new QWidget;
+        auto *box = new QHBoxLayout(row);
+        box->setContentsMargins(0, 0, 0, 0);
+        tick = new QCheckBox(check);
+        button = new KColorButton(start);
+        button->setEnabled(false);
+        box->addWidget(tick);
+        box->addWidget(button);
+        box->addStretch();
+        general->addRow(label, row);
+        connect(tick, &QCheckBox::toggled, button, &QWidget::setEnabled);
+        connect(tick, &QCheckBox::toggled, this, &PropertiesPanel::commit);
+        connect(button, &KColorButton::changed, this, &PropertiesPanel::commit);
+    };
+    colourRow(i18nc("@label", "Border:"), i18nc("@option:check a field's border", "Show"), Qt::black, m_hasBorder, m_border);
+    colourRow(i18nc("@label", "Background:"), i18nc("@option:check a field's background", "Fill"), Qt::white, m_hasBackground, m_background);
+    // The colour buttons one above the other, whatever the words' lengths.
+    const int tickWidth = std::max(m_hasBorder->sizeHint().width(), m_hasBackground->sizeHint().width());
+    m_hasBorder->setMinimumWidth(tickWidth);
+    m_hasBackground->setMinimumWidth(tickWidth);
     layout->addLayout(general);
 
     m_customNote = new QLabel(i18nc("@info", "This field has JavaScript of its own for its format, check or calculation. "
@@ -410,6 +433,14 @@ void PropertiesPanel::load(const FieldSpec &spec)
     m_required->setChecked(spec.required);
     m_readOnly->setChecked(spec.readOnly);
     m_required->setVisible(spec.kind != Kind::Signature);
+    m_hasBorder->setChecked(spec.border.isValid());
+    m_border->setEnabled(spec.border.isValid());
+    if (spec.border.isValid())
+        m_border->setColor(spec.border);
+    m_hasBackground->setChecked(spec.background.isValid());
+    m_background->setEnabled(spec.background.isValid());
+    if (spec.background.isValid())
+        m_background->setColor(spec.background);
 
     m_textBox->setVisible(spec.kind == Kind::Text);
     m_formatBox->setVisible(spec.kind == Kind::Text);
@@ -503,6 +534,8 @@ FieldSpec PropertiesPanel::fromWidgets() const
     s.tooltip = m_tooltip->text().trimmed();
     s.required = m_required->isChecked() && s.kind != FieldSpec::Kind::Signature;
     s.readOnly = m_readOnly->isChecked();
+    s.border = m_hasBorder->isChecked() ? m_border->color() : QColor();
+    s.background = m_hasBackground->isChecked() ? m_background->color() : QColor();
 
     if (s.kind == FieldSpec::Kind::Text) {
         s.value = m_value->text();

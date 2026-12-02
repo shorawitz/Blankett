@@ -37,4 +37,9 @@ struct Input {
 
 // The content stream of the appearance, for a form XObject with /BBox [0 0 w h].
 QByteArray content(const Input &input, const FontMetrics::Font &font);
+
+// A field's background and border (1 point, inside the box), as the start of an
+// appearance of `box`; `round` draws them as the circle a radio button is. Nothing for
+// invalid colours.
+QByteArray frame(QSizeF box, const QColor &border, const QColor &background, bool round = false);
 }
