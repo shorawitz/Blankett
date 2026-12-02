@@ -596,6 +596,7 @@ void PropertiesPanel::commitName()
     if (name == f->spec().name)
         return;
     if (!m_view->nameAvailable(name, m_id, f->spec().kind)) {
+        m_message->setMessageType(KMessageWidget::Error);
         m_message->setText(name.isEmpty() ? i18nc("@info", "A field needs a name.")
                                           : i18nc("@info", "“%1” can’t be used: another field has that name or is part of it.", name));
         m_message->animatedShow();
@@ -604,19 +605,14 @@ void PropertiesPanel::commitName()
         m_loading = false;
         return;
     }
-    m_message->animatedHide();
-    // A radio button of the form's own group renames the whole group: a group has one name.
-    QList<FieldItem *> renamed{f};
-    if (f->spec().kind == FieldSpec::Kind::Radio && !f->spec().origin.isNew())
-        for (FieldItem *other : m_view->fields())
-            if (other != f && other->spec().kind == FieldSpec::Kind::Radio && other->spec().origin.field == f->spec().origin.field
-                && other->spec().origin.fieldGen == f->spec().origin.fieldGen)
-                renamed << other;
-    m_view->undoStack()->beginMacro(i18nc("@action undo", "Rename Field"));
-    for (FieldItem *item : std::as_const(renamed)) {
-        FieldSpec s = item->spec();
-        s.name = name;
-        m_view->changeField(item->id(), s, QString());
+    const QString oldName = f->spec().name;
+    const PageView::Renamed renamed = m_view->renameField(m_id, name);
+    if (renamed.unchecked) {
+        m_message->setMessageType(KMessageWidget::Information);
+        m_message->setText(i18nc("@info", "Some fields have JavaScript of their own, or can’t be changed in Blankett. "
+                                          "If they use “%1”, they still look for that name.", oldName));
+        m_message->animatedShow();
+    } else {
+        m_message->animatedHide();
     }
-    m_view->undoStack()->endMacro();
 }

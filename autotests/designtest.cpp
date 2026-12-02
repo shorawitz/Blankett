@@ -432,11 +432,100 @@ private Q_SLOTS:
         QVERIFY(view->fields().isEmpty());
         QCOMPARE(view->lockedFieldNames(), QSet<QString>({u"Print"_s}));
         QVERIFY(!view->nameAvailable(u"Print"_s, 0, FieldSpec::Kind::Text));
-        view->placeField(FieldSpec::Kind::Text, 0, {200, 200});
+        const int added = view->placeField(FieldSpec::Kind::Text, 0, {200, 200});
+        // The locked button might use the old name in JavaScript Blankett doesn't rewrite.
+        QVERIFY(view->renameField(added, u"Amount"_s).unchecked);
         const QString saved = m_dir.filePath(u"locked.pdf"_s);
         QVERIFY(w->saveTo(saved));
         std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
         QCOMPARE(doc->page(0)->formFields().size(), size_t(2));
+    }
+
+    // Renaming a field in the panel renames it in the calculations that use it, in the
+    // same undo step, and the saved scripts read back with the new name.
+    void renameInCalculations()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        PropertiesPanel *panel = w->propertiesPanel();
+        auto text = [&](const QString &name, qreal y) {
+            const int id = view->drawField(FieldSpec::Kind::Text, 0, QRectF(250, y, 90, 18));
+            FieldSpec s = view->field(id)->spec();
+            s.name = name;
+            view->changeField(id, s, u"test"_s);
+            return id;
+        };
+        const int qty = text(u"Qty"_s, 80);
+        text(u"Price"_s, 110);
+        text(u"Qty2"_s, 140);
+        const int total = text(u"Total"_s, 170);
+        const int both = text(u"Both"_s, 200);
+        {
+            FieldSpec s = view->field(total)->spec();
+            s.calculation.kind = FieldCalc::Calculation::Kind::Notation;
+            s.calculation.expression = u"Qty * Price + Qty2"_s;
+            view->changeField(total, s, u"test"_s);
+            s = view->field(both)->spec();
+            s.calculation.kind = FieldCalc::Calculation::Kind::Simple;
+            s.calculation.operation = u"SUM"_s;
+            s.calculation.fields = {u"Qty"_s, u"Total"_s};
+            view->changeField(both, s, u"test"_s);
+        }
+        const int before = view->undoStack()->index();
+
+        view->selectField(qty);
+        panel->nameEdit()->setText(u"Unit Qty"_s);
+        Q_EMIT panel->nameEdit()->editingFinished();
+        QCOMPARE(view->field(qty)->spec().name, u"Unit Qty"_s);
+        QCOMPARE(view->field(total)->spec().calculation.expression, u"Unit\\ Qty * Price + Qty2"_s);
+        QCOMPARE(view->field(both)->spec().calculation.fields, QStringList({u"Unit Qty"_s, u"Total"_s}));
+        QCOMPARE(view->undoStack()->index(), before + 1);
+
+        view->undoStack()->undo();
+        QCOMPARE(view->field(qty)->spec().name, u"Qty"_s);
+        QCOMPARE(view->field(total)->spec().calculation.expression, u"Qty * Price + Qty2"_s);
+        QCOMPARE(view->field(both)->spec().calculation.fields, QStringList({u"Qty"_s, u"Total"_s}));
+        view->undoStack()->redo();
+
+        const QString saved = m_dir.filePath(u"renamed.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        std::unique_ptr<Poppler::Document> doc = Poppler::Document::loadFromData(readFile(saved));
+        QVERIFY(doc);
+        QHash<QString, Poppler::FormField *> byName;
+        const auto fields = doc->page(0)->formFields();
+        for (const auto &f : fields)
+            byName.insert(f->fullyQualifiedName(), f.get());
+        QVERIFY(byName.contains(u"Unit Qty"_s));
+        QCOMPARE(FieldCalc::parse(script(byName.value(u"Total"_s), Poppler::FormField::CalculateField)).expression, u"Unit\\ Qty * Price + Qty2"_s);
+        QCOMPARE(FieldCalc::parse(script(byName.value(u"Both"_s), Poppler::FormField::CalculateField)).fields, QStringList({u"Unit Qty"_s, u"Total"_s}));
+    }
+
+    // A new radio button leaving its group: the rest of the group keeps the name, so the
+    // calculations still mean them.
+    void radioLeavingItsGroup()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        const int a = view->placeField(FieldSpec::Kind::Radio, 0, {100, 300});
+        const int b = view->placeField(FieldSpec::Kind::Radio, 0, {140, 300});
+        FieldSpec s = view->field(b)->spec();
+        s.name = view->field(a)->spec().name;
+        view->changeField(b, s, u"test"_s);
+        const QString group = s.name;
+        const int total = view->placeField(FieldSpec::Kind::Text, 0, {300, 400});
+        s = view->field(total)->spec();
+        s.calculation.kind = FieldCalc::Calculation::Kind::Simple;
+        s.calculation.operation = u"SUM"_s;
+        s.calculation.fields = {group};
+        view->changeField(total, s, u"test"_s);
+
+        const PageView::Renamed r = view->renameField(b, u"Other"_s);
+        QCOMPARE(r.calculations, 0);
+        QCOMPARE(view->field(a)->spec().name, group);
+        QCOMPARE(view->field(b)->spec().name, u"Other"_s);
+        QCOMPARE(view->field(total)->spec().calculation.fields, QStringList({group}));
     }
 
     void radioButtonsShareAName()
