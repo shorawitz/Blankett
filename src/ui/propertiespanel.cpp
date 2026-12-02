@@ -7,6 +7,7 @@
 #include "pageview.h"
 
 #include <KColorButton>
+#include <KColorScheme>
 #include <KLocalizedString>
 #include <KMessageWidget>
 
@@ -20,6 +21,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
+#include <QSet>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -284,14 +287,25 @@ QGroupBox *PropertiesPanel::buildCalculation()
                              i18nc("@item:inlistbox calculation", "Product of"), i18nc("@item:inlistbox calculation", "Average of"),
                              i18nc("@item:inlistbox calculation", "Smallest of"), i18nc("@item:inlistbox calculation", "Largest of"),
                              i18nc("@item:inlistbox calculation", "Formula")});
+    m_calcFilter = new QLineEdit;
+    m_calcFilter->setPlaceholderText(i18nc("@info:placeholder", "Find a field…"));
+    m_calcFilter->setClearButtonEnabled(true);
     m_calcFields = new QListWidget;
-    m_calcFields->setMaximumHeight(120);
+    m_calcFields->setMaximumHeight(180);
+    m_calcFields->viewport()->installEventFilter(this);
+    m_calcHint = new QLabel(i18nc("@info", "Tick the fields to use."));
+    m_calcHint->setWordWrap(true);
+    QPalette warn = m_calcHint->palette();
+    warn.setColor(QPalette::WindowText, KColorScheme().foreground(KColorScheme::NegativeText).color());
+    m_calcHint->setPalette(warn);
     m_notation = new QLineEdit;
     m_notation->setPlaceholderText(u"Qty * Price + Shipping"_s);
     m_notation->setToolTip(i18nc("@info:tooltip", "Field names, numbers, + − × ÷ and brackets: Acrobat’s simplified field notation. "
                                                   "Put a backslash before a space or sign in a name: Unit\\ Price."));
     m_calculationForm->addRow(i18nc("@label:listbox", "Value:"), m_calculation);
-    m_calculationForm->addRow(i18nc("@label:listbox", "Fields:"), m_calcFields);
+    m_calculationForm->addRow(i18nc("@label:listbox", "Fields:"), m_calcFilter);
+    m_calculationForm->addRow(QString(), m_calcFields);
+    m_calculationForm->addRow(QString(), m_calcHint);
     m_calculationForm->addRow(i18nc("@label:textbox", "Formula:"), m_notation);
     // Where it comes in the calculation order: a total must come after what it adds up.
     m_order = new QWidget;
@@ -308,7 +322,21 @@ QGroupBox *PropertiesPanel::buildCalculation()
         updateFormatRows();
         commit();
     });
-    connect(m_calcFields, &QListWidget::itemChanged, this, &PropertiesPanel::commit);
+    connect(m_calcFields, &QListWidget::itemChanged, this, [this] {
+        if (m_loading)
+            return;
+        updateFormatRows();
+        commit();
+    });
+    // Ticked by a click anywhere on the row, not only on its box.
+    connect(m_calcFields, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (item->checkState() == m_pressedState)
+            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    });
+    connect(m_calcFilter, &QLineEdit::textChanged, this, [this](const QString &text) {
+        for (int i = 0; i < m_calcFields->count(); ++i)
+            m_calcFields->item(i)->setHidden(!m_calcFields->item(i)->text().contains(text.trimmed(), Qt::CaseInsensitive));
+    });
     connect(m_notation, &QLineEdit::editingFinished, this, &PropertiesPanel::commit);
     return m_calculationBox;
 }
@@ -353,6 +381,10 @@ bool PropertiesPanel::eventFilter(QObject *watched, QEvent *event)
     // The items are kept when leaving the box, not on every key.
     if (watched == m_options && event->type() == QEvent::FocusOut)
         commit();
+    if (watched == m_calcFields->viewport() && event->type() == QEvent::MouseButtonPress) {
+        const QListWidgetItem *item = m_calcFields->itemAt(static_cast<QMouseEvent *>(event)->position().toPoint());
+        m_pressedState = item ? item->checkState() : Qt::Unchecked;
+    }
     return QWidget::eventFilter(watched, event);
 }
 
@@ -393,7 +425,13 @@ void PropertiesPanel::updateFormatRows()
     setRowVisible(m_formatForm, m_maximum, number || f == NoFormat);
 
     const int c = m_calculation->currentIndex();
-    setRowVisible(m_calculationForm, m_calcFields, c > 0 && c < NotationChoice);
+    const bool picked = c > 0 && c < NotationChoice;
+    setRowVisible(m_calculationForm, m_calcFilter, picked);
+    setRowVisible(m_calculationForm, m_calcFields, picked);
+    bool anyTicked = false;
+    for (int i = 0; i < m_calcFields->count(); ++i)
+        anyTicked = anyTicked || m_calcFields->item(i)->checkState() == Qt::Checked;
+    setRowVisible(m_calculationForm, m_calcHint, picked && !anyTicked);
     setRowVisible(m_calculationForm, m_notation, c == NotationChoice);
 }
 
@@ -411,6 +449,21 @@ void PropertiesPanel::fillCalculationFields(const FieldSpec &spec)
         if (!names.contains(n))
             names << n;
     const QStringList used = spec.calculation.kind == Calculation::Kind::Simple ? spec.calculation.fields : QStringList();
+    // The same fields as shown (a box just ticked): only the ticks change, so the list
+    // keeps its order and where it is scrolled to. This also keeps the list from being
+    // rebuilt inside its own click, which would delete the item being clicked.
+    QStringList shown;
+    for (int i = 0; i < m_calcFields->count(); ++i)
+        shown << m_calcFields->item(i)->text();
+    QStringList everyName = names;
+    for (const QString &u : used)
+        if (!everyName.contains(u))
+            everyName << u;
+    if (QSet<QString>(shown.begin(), shown.end()) == QSet<QString>(everyName.begin(), everyName.end()) && shown.size() == everyName.size()) {
+        for (int i = 0; i < m_calcFields->count(); ++i)
+            m_calcFields->item(i)->setCheckState(used.contains(m_calcFields->item(i)->text()) ? Qt::Checked : Qt::Unchecked);
+        return;
+    }
     QStringList ordered = used;
     for (const QString &n : std::as_const(names))
         if (!ordered.contains(n))
@@ -420,6 +473,7 @@ void PropertiesPanel::fillCalculationFields(const FieldSpec &spec)
         auto *item = new QListWidgetItem(n, m_calcFields);
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
         item->setCheckState(used.contains(n) ? Qt::Checked : Qt::Unchecked);
+        item->setHidden(!n.contains(m_calcFilter->text().trimmed(), Qt::CaseInsensitive));
     }
 }
 

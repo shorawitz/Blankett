@@ -224,6 +224,8 @@ public:
             return i18nc("@info", "The list “%1” has no items.", f.name);
         if (f.comb && f.maxLength <= 0)
             return i18nc("@info", "The field “%1” is split into boxes (comb), so it needs a maximum length.", f.name);
+        if (f.calculation.kind == FieldCalc::Calculation::Kind::Simple && f.calculation.fields.isEmpty())
+            return i18nc("@info", "“%1” is worked out from other fields, but none are ticked for it. Tick the fields to use, or set its value to None.", f.name);
         if (f.calculation.kind != FieldCalc::Calculation::Kind::None && FieldScripts::forCalculation(f.calculation).isEmpty())
             return i18nc("@info", "The calculation of “%1” can’t be read: %2", f.name, f.calculation.expression);
         return {};

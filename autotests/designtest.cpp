@@ -26,6 +26,8 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSpinBox>
+#include <QStyle>
+#include <QStyleOptionViewItem>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -708,6 +710,81 @@ private Q_SLOTS:
                 if (qGray(picture.pixel(x, y)) < 128)
                     ++ink;
         QCOMPARE(ink, 0);
+    }
+
+    // Picking the fields of a sum or product in a long list: a click on a name ticks it,
+    // ticking keeps the list's order and where it is scrolled to, the list can be
+    // narrowed, and a hint shows until a field is ticked.
+    void pickingCalculationFields()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        PropertiesPanel *panel = w->propertiesPanel();
+        for (int i = 0; i < 40; ++i) {
+            const int id = view->drawField(FieldSpec::Kind::Text, 0, QRectF(50 + (i % 4) * 130, 100 + (i / 4) * 30, 120, 18));
+            FieldSpec s = view->field(id)->spec();
+            s.name = u"Amount %1"_s.arg(i + 1, 2, 10, QLatin1Char('0'));
+            view->changeField(id, s, u"test"_s);
+        }
+        const int total = view->drawField(FieldSpec::Kind::Text, 0, QRectF(50, 500, 120, 18));
+        QCOMPARE(view->selectedField()->id(), total);
+        panel->calculationCombo()->setCurrentIndex(2); // Product of
+        Q_EMIT panel->calculationCombo()->activated(2);
+        QListWidget *list = panel->calculationFields();
+        QVERIFY(panel->calculationHint()->isVisibleTo(panel));
+
+        auto rowOf = [&](const QString &name) {
+            for (int i = 0; i < list->count(); ++i)
+                if (list->item(i)->text() == name)
+                    return i;
+            return -1;
+        };
+        auto clickName = [&](const QString &name) {
+            QListWidgetItem *item = list->item(rowOf(name));
+            list->scrollToItem(item);
+            QApplication::processEvents();
+            const QRect r = list->visualItemRect(item);
+            // On the name, well clear of the box.
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, QPoint(r.left() + 60, r.center().y()));
+            QApplication::processEvents();
+        };
+        clickName(u"Amount 30"_s);
+        QCOMPARE(view->field(total)->spec().calculation.fields, QStringList({u"Amount 30"_s}));
+        QVERIFY(!panel->calculationHint()->isVisibleTo(panel));
+        // Ticking didn't move the list.
+        const int row = rowOf(u"Amount 30"_s);
+        const int scrolled = list->verticalScrollBar()->value();
+        QVERIFY(scrolled > 0);
+        clickName(u"Amount 31"_s);
+        QCOMPARE(rowOf(u"Amount 30"_s), row);
+        QCOMPARE(list->verticalScrollBar()->value(), scrolled);
+        QCOMPARE(view->field(total)->spec().calculation.fields, QStringList({u"Amount 30"_s, u"Amount 31"_s}));
+        // A click on the box itself ticks once, not twice.
+        {
+            QListWidgetItem *item = list->item(rowOf(u"Amount 32"_s));
+            list->scrollToItem(item);
+            QApplication::processEvents();
+            QStyleOptionViewItem option;
+            option.initFrom(list);
+            option.rect = list->visualItemRect(item);
+            option.features |= QStyleOptionViewItem::HasCheckIndicator;
+            const QRect box = list->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, list);
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, box.center());
+            QApplication::processEvents();
+            QCOMPARE(item->checkState(), Qt::Checked);
+        }
+        QCOMPARE(view->field(total)->spec().calculation.fields.size(), 3);
+        clickName(u"Amount 31"_s); // and off again
+        QCOMPARE(view->field(total)->spec().calculation.fields, QStringList({u"Amount 30"_s, u"Amount 32"_s}));
+
+        // Narrowed to the names with "1" in them.
+        panel->calculationFilter()->setText(u"amount 1"_s);
+        int shown = 0;
+        for (int i = 0; i < list->count(); ++i)
+            shown += list->item(i)->isHidden() ? 0 : 1;
+        QCOMPARE(shown, 10); // Amount 10 to 19
+        QVERIFY(list->item(rowOf(u"Amount 30"_s))->isHidden());
     }
 
     void radioButtonsShareAName()

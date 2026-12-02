@@ -38,6 +38,8 @@ public:
     QComboBox *formatCombo() const { return m_format; }
     QComboBox *calculationCombo() const { return m_calculation; }
     QListWidget *calculationFields() const { return m_calcFields; }
+    QLineEdit *calculationFilter() const { return m_calcFilter; }
+    QLabel *calculationHint() const { return m_calcHint; }
     QLineEdit *notationEdit() const { return m_notation; }
     QLabel *orderLabel() const { return m_orderLabel; }
     QCheckBox *requiredCheck() const { return m_required; }
@@ -118,6 +120,10 @@ private:
     QComboBox *m_calculation;
     QListWidget *m_calcFields;
     QLineEdit *m_notation;
+    QLineEdit *m_calcFilter; // narrows the list of fields to pick from
+    QLabel *m_calcHint;      // when none is ticked
+    // A click on a row's name ticks it too; this tells it from a click on its box.
+    Qt::CheckState m_pressedState = Qt::Unchecked;
     QWidget *m_order;
     QLabel *m_orderLabel;
 
