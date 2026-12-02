@@ -7,6 +7,7 @@
 
 #include <QGraphicsView>
 #include <QHash>
+#include <QImage>
 #include <QList>
 #include <QSet>
 #include <QTimer>
@@ -54,6 +55,8 @@ public:
     QSizeF pageSize(int page) const;
     // Where a point of a page (in points, as shown) is in the view's widget, for tests.
     QPoint viewPosOf(int page, QPointF pagePos) const;
+    // The picture of a page as last rendered (empty if it isn't), for tests.
+    QImage pagePicture(int page) const;
 
     // The kind of field the next drag (or click) on a page draws; nothing for selecting.
     void setTool(std::optional<FieldSpec::Kind> kind);

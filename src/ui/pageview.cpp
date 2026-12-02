@@ -22,6 +22,7 @@
 #include <poppler-qt6.h>
 
 #include <algorithm>
+#include <cmath>
 
 using namespace Qt::StringLiterals;
 
@@ -126,9 +127,8 @@ bool PageView::load(const QByteArray &pdf, QString *error)
     m_document = std::move(doc);
     m_document->setRenderHint(Poppler::Document::Antialiasing);
     m_document->setRenderHint(Poppler::Document::TextAntialiasing);
-    // The form's fields are drawn as items on top, where they can move; drawn into the
-    // page too, they would leave a copy behind. (Other annotations are hidden on screen
-    // only: they stay in the file.)
+    // Other annotations are hidden on screen only: they stay in the file. (This hides
+    // no fields: Poppler draws those whatever the hint says. setForm() hides them.)
     m_document->setRenderHint(Poppler::Document::HideAnnotations);
     for (int i = 0; i < m_document->numPages(); ++i) {
         std::unique_ptr<Poppler::Page> page = m_document->page(i);
@@ -146,6 +146,7 @@ bool PageView::load(const QByteArray &pdf, QString *error)
     layoutPages();
     m_fitWidth = true;
     fitWidth();
+    verticalScrollBar()->setValue(verticalScrollBar()->minimum()); // a new document starts at its first page
     return true;
 }
 
@@ -185,8 +186,24 @@ void PageView::setForm(const QList<FieldSpec> &fields, const QList<LockedBox> &l
     for (int i : calculationOrder)
         if (i >= 0 && i < fields.size())
             m_calculationOrder << first + i;
-    for (const LockedBox &l : locked) {
+    for (const LockedBox &l : locked)
         m_lockedNames.insert(l.name);
+    // The form's own fields are drawn as items on top, where they can move; drawn into the
+    // page too, they would leave their old look behind when moved. Only on screen: the
+    // file isn't changed. Locked fields don't move, so they keep their own look.
+    if (m_document) {
+        for (int i = 0; i < m_document->numPages(); ++i) {
+            const std::unique_ptr<Poppler::Page> page = m_document->page(i);
+            if (!page)
+                continue;
+            for (const std::unique_ptr<Poppler::FormField> &f : page->formFields())
+                if (!m_lockedNames.contains(f->fullyQualifiedName()))
+                    f->setVisible(false);
+        }
+        std::fill(m_renderedScale.begin(), m_renderedScale.end(), 0);
+        m_renderTimer.start();
+    }
+    for (const LockedBox &l : locked) {
         if (l.page < 0 || l.page >= m_pages.size())
             continue;
         auto *item = new QGraphicsRectItem(l.rect, m_pages.at(l.page));
@@ -626,13 +643,22 @@ void PageView::keyPressEvent(QKeyEvent *event)
     QGraphicsView::keyPressEvent(event);
 }
 
+QImage PageView::pagePicture(int page) const
+{
+    return page >= 0 && page < m_pictures.size() ? m_pictures.at(page)->pixmap().toImage() : QImage();
+}
+
 void PageView::setZoom(qreal zoom)
 {
     zoom = std::clamp(zoom, 0.25, 6.0);
     if (qFuzzyCompare(zoom, m_zoom) && !transform().isIdentity())
         return;
+    // What is at the top of the view stays there: a window growing, or fitting the width
+    // again, doesn't move the reader down the document.
+    const qreal top = mapToScene(QPoint(0, 0)).y();
     m_zoom = zoom;
     setTransform(QTransform::fromScale(zoom, zoom));
+    verticalScrollBar()->setValue(int(std::lround((top - sceneRect().top()) * zoom)));
     m_renderTimer.start();
     Q_EMIT zoomChanged(zoom);
 }
