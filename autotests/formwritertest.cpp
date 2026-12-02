@@ -255,6 +255,10 @@ private Q_SLOTS:
         FieldSpec comb = spec(FieldSpec::Kind::Text, u"A"_s, 10, 10);
         comb.comb = true;
         QTest::newRow("comb without length") << QList<FieldSpec>{comb};
+        FieldSpec product = spec(FieldSpec::Kind::Text, u"A"_s, 10, 10);
+        product.calculation.kind = FieldCalc::Calculation::Kind::Simple;
+        product.calculation.operation = u"PRD"_s; // and no fields ticked
+        QTest::newRow("product of nothing") << QList<FieldSpec>{product};
         FieldSpec calc = spec(FieldSpec::Kind::Text, u"A"_s, 10, 10);
         calc.calculation.kind = FieldCalc::Calculation::Kind::Notation;
         calc.calculation.expression = u"B *"_s;
