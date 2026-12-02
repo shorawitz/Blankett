@@ -8,6 +8,7 @@
 #include "fieldcalc.h"
 #include "fieldformat.h"
 #include "fielditem.h"
+#include "formwriter.h"
 #include "mainwindow.h"
 #include "pageview.h"
 #include "propertiespanel.h"
@@ -23,6 +24,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -657,6 +659,55 @@ private Q_SLOTS:
         // Unticked: none again.
         panel->borderCheck()->setChecked(false);
         QVERIFY(!view->field(box)->spec().border.isValid());
+    }
+
+    // Opening starts at the top of the first page, and the window growing (or the width
+    // fitted again) keeps what is at the top of the view there.
+    void viewKeepsItsTop()
+    {
+        auto w = std::make_unique<MainWindow>();
+        w->resize(700, 500);
+        w->show();
+        QVERIFY(w->openFile(writeFile(m_dir, u"top.pdf"_s, makePdf())));
+        QApplication::processEvents();
+        PageView *view = w->pageView();
+        QCOMPARE(view->verticalScrollBar()->value(), view->verticalScrollBar()->minimum());
+        w->resize(1300, 1000);
+        QApplication::processEvents();
+        QCOMPARE(view->verticalScrollBar()->value(), view->verticalScrollBar()->minimum());
+        QVERIFY(qAbs(view->mapToScene(QPoint(0, 0)).y()) < 1);
+
+        // Scrolled down, then zoomed: the same part of the page at the top.
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum() / 2);
+        const qreal top = view->mapToScene(QPoint(0, 0)).y();
+        view->zoomIn();
+        QVERIFY2(qAbs(view->mapToScene(QPoint(0, 0)).y() - top) < 2, qPrintable(QString::number(view->mapToScene(QPoint(0, 0)).y() - top)));
+    }
+
+    // A form already filled in: its fields' own drawing isn't in the page picture, or it
+    // would stay behind when a field is moved. Locked fields keep theirs.
+    void fieldsNotDrawnIntoThePage()
+    {
+        FieldSpec filled;
+        filled.kind = FieldSpec::Kind::Text;
+        filled.name = u"Greeting"_s;
+        filled.rect = QRectF(100, 500, 300, 40); // user space: 252 to 292 down the page
+        filled.value = u"HELLO HELLO HELLO"_s;
+        const FormWriter::Result made = FormWriter::addFields(makePdf(), {filled});
+        QVERIFY2(made.ok(), qPrintable(made.problem));
+        auto w = openWindow(made.pdf);
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        QCOMPARE(view->fields().size(), 1);
+        QTRY_VERIFY(!view->pagePicture(0).isNull());
+        const QImage picture = view->pagePicture(0);
+        const qreal scale = picture.width() / 612.0;
+        int ink = 0;
+        for (int y = int(255 * scale); y < int(290 * scale); ++y)
+            for (int x = int(103 * scale); x < int(397 * scale); ++x)
+                if (qGray(picture.pixel(x, y)) < 128)
+                    ++ink;
+        QCOMPARE(ink, 0);
     }
 
     void radioButtonsShareAName()
