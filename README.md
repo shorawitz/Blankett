@@ -1,10 +1,14 @@
 # Blankett
 
-Add fill-in fields to existing PDFs on KDE Plasma: text, check boxes, radio buttons,
-drop-downs, lists and signature fields, with formats, checks, required flags and
-calculations. Free software (GPL-3.0-or-later), built natively with Qt 6 and KDE
-Frameworks 6. The form designer to go with [Kachet](https://github.com/shorawitz/kachet),
-which fills the forms in.
+Make documents and fill-in forms on KDE Plasma, in the spirit of Scribus, without ever
+mangling a PDF. Today Blankett adds fill-in fields to existing PDFs: text, check boxes,
+radio buttons, drop-downs, lists and signature fields, with formats, checks, required
+flags and calculations. Page layout (rulers, guides, precise placement, text, shapes and
+images, new documents) is on the way: see the [roadmap](docs/ROADMAP.md). Free software
+(GPL-3.0-or-later), built natively with Qt 6 and KDE Frameworks 6.
+
+Its sibling [Kachet](https://github.com/shorawitz/kachet) fills in and signs PDFs; the
+forms Blankett makes work in Kachet, Okular and Acrobat alike.
 
 Named after *blankett*, Swedish for a printed form waiting to be filled in.
 
@@ -13,10 +17,10 @@ set their properties and save.
 
 ## Principles
 
-- **The page stays the page.** Blankett adds fields on top of the PDF you already have.
-  It never draws the pages again, so the text, fonts, lines and images stay exactly as
-  they were (`autotests/formwritertest.cpp` checks the page streams are unchanged).
-  Programs that rebuild the pages on import, as Scribus does, mangle real forms.
+- **The page stays the page.** Blankett adds to the PDF you already have and never draws
+  its pages again, so the text, fonts, lines and images stay exactly as they were
+  (`autotests/formwritertest.cpp` checks the page streams are unchanged). Programs that
+  rebuild the pages on import, as Scribus does, mangle real forms.
 - **Forms that work everywhere.** What Blankett writes is plain AcroForm with Acrobat's
   own form functions, so the fields, formats, checks and totals work in Acrobat, Okular
   and Kachet alike:

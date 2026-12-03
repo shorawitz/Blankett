@@ -1,13 +1,31 @@
 # Blankett: rules for agents
 
-Blankett adds AcroForm fields to existing PDFs. Kachet (github.com/shorawitz/kachet) is its
-sibling that fills them in; keep the two consistent in style and behaviour.
+Blankett is a KDE page-layout and form designer in the spirit of **Scribus**: make
+documents and fill-in forms, place things precisely, edit each object's properties.
+Unlike Scribus, it **never mangles a PDF**. Scribus rebuilds a PDF's pages when it imports
+one, which wrecks real forms; Blankett keeps everything a PDF already has, exactly.
+The plan is in `docs/ROADMAP.md`.
+
+## Direction
+
+- **Scribus is the model for the app**: layout (rulers, properties, outline, layers),
+  precise placement (units, X/Y/W/H, grid, guides, snapping, align and distribute),
+  tabbed object and field dialogs, and making documents, not only fields. When unsure how
+  something should look or work, look at what Scribus does, then do it the KDE way.
+- **Kachet (github.com/shorawitz/kachet) is a sibling, not the model.** It fills in and
+  signs PDFs: a different job for a different person. Kachet is the reference only for
+  (a) what readers parse (`fieldformat`, `fieldcalc`), (b) adding to a PDF without
+  re-rendering it, and (c) code conventions. Don't copy Kachet's UI patterns into
+  Blankett without asking. The two apps never give one shortcut two jobs (Ctrl+D is
+  Kachet's Add Today's Date).
 
 ## Never break these
 
-- **Edit in place with qpdf; never redraw or re-render a page.** Do not touch page
-  `/Contents`, fonts, XObjects or images. Only the AcroForm, fields, widget annotations
-  (page `/Annots`) and their appearance streams may be added or changed.
+- **Never rewrite, re-render or drop what a PDF already has.** Its page `/Contents`
+  streams, fonts, XObjects and images stay byte for byte. What Blankett adds (fields,
+  widget annotations, and page content once the roadmap gets there) is added as new
+  objects alongside: new content goes in new streams appended to a page's `/Contents`
+  with resources of its own, recorded so Blankett can edit or remove only what it added.
   `formwritertest::pagesUntouched` guards this; extend it, don't weaken it.
 - **Acrobat-compatible output only.** Formats, checks and calculations are written as
   Acrobat's own JavaScript: `AFNumber_*`, `AFPercent_*`, `AFDate_*`, `AFTime_*`,
