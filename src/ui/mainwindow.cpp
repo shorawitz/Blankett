@@ -19,10 +19,12 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QClipboard>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QSaveFile>
 #include <QStatusBar>
 #include <QUndoStack>
@@ -62,6 +64,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_view, &PageView::selectedFieldChanged, this, &MainWindow::updateActions);
     // Any change can make a field start or stop calculating.
     connect(m_view->undoStack(), &QUndoStack::indexChanged, this, &MainWindow::updateActions);
+    // Something copied here, or anywhere else, changes what can be pasted.
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
     connect(m_panel, &PropertiesPanel::calculationOrderRequested, this, &MainWindow::editCalculationOrder);
     connect(m_view, &PageView::toolChanged, this, [this] {
         const std::optional<FieldSpec::Kind> tool = m_view->tool();
@@ -76,6 +80,7 @@ MainWindow::~MainWindow()
     // The view and its undo stack go after this; they shouldn't call back as they do.
     disconnect(m_view, nullptr, this, nullptr);
     disconnect(m_view->undoStack(), nullptr, this, nullptr);
+    disconnect(QGuiApplication::clipboard(), nullptr, this, nullptr);
 }
 
 void MainWindow::setupActions()
@@ -100,6 +105,28 @@ void MainWindow::setupActions()
     redo->setIconText(i18nc("@action:intoolbar", "Redo"));
     ac->addAction(KStandardAction::name(KStandardAction::Redo), redo);
     ac->setDefaultShortcuts(redo, KStandardShortcut::redo());
+
+    // Copied fields paste as new ones, here or into another PDF opened after copying.
+    auto scriptsLeftOut = [this](int count) {
+        if (count > 0)
+            statusBar()->showMessage(i18ncp("@info:status", "%1 of these fields has its own JavaScript, which isn’t copied.",
+                                            "%1 of these fields have their own JavaScript, which isn’t copied.", count),
+                                     8000);
+    };
+    KStandardAction::cut(this, [this, scriptsLeftOut] {
+        scriptsLeftOut(m_view->cutSelected());
+    }, ac);
+    KStandardAction::copy(this, [this, scriptsLeftOut] {
+        scriptsLeftOut(m_view->copySelected());
+        updateActions();
+    }, ac);
+    KStandardAction::paste(m_view, &PageView::paste, ac);
+    QAction *duplicate = ac->addAction(u"duplicate_field"_s);
+    duplicate->setText(i18nc("@action", "Duplicate"));
+    duplicate->setIcon(QIcon::fromTheme(u"edit-copy"_s));
+    duplicate->setToolTip(i18nc("@info:tooltip", "Copy the selected fields just below them, with names that count on"));
+    ac->setDefaultShortcut(duplicate, QKeySequence(Qt::CTRL | Qt::Key_D));
+    connect(duplicate, &QAction::triggered, m_view, &PageView::duplicateSelected);
 
     QAction *remove = ac->addAction(u"remove_field"_s);
     remove->setText(i18nc("@action", "Remove Field"));
@@ -165,8 +192,12 @@ void MainWindow::updateActions()
     for (const char *name : {"file_save", "file_save_as", "view_zoom_in", "view_zoom_out", "view_fit_to_width"})
         if (QAction *a = actionCollection()->action(QString::fromLatin1(name)))
             a->setEnabled(open);
-    if (QAction *remove = actionCollection()->action(u"remove_field"_s))
-        remove->setEnabled(m_view->selectedField() != nullptr);
+    const bool selected = !m_view->selectedFields().isEmpty();
+    for (const char *name : {"edit_cut", "edit_copy", "duplicate_field", "remove_field"})
+        if (QAction *a = actionCollection()->action(QString::fromLatin1(name)))
+            a->setEnabled(selected);
+    if (QAction *paste = actionCollection()->action(u"edit_paste"_s))
+        paste->setEnabled(m_view->canPaste());
     // Only an order of two or more can change.
     if (QAction *order = actionCollection()->action(u"calculation_order"_s))
         order->setEnabled(m_view->calculationOrder().size() > 1);

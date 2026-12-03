@@ -83,7 +83,27 @@ public:
     FieldItem *field(int id) const { return m_fields.value(id); }
     // The one selected field, if exactly one is.
     FieldItem *selectedField() const;
+    // Every selected field, in the order they were added.
+    QList<FieldItem *> selectedFields() const;
     void selectField(int id);
+    // Selects these fields only, and scrolls to the first.
+    void selectFields(const QList<int> &ids);
+
+    // Copies the selected fields, for pasting here or into another PDF opened later. How
+    // many of them have their own JavaScript, which isn't copied.
+    int copySelected();
+    // Copies the selected fields, then removes them as one undo step.
+    int cutSelected();
+    // Whether fields copied in Blankett are what the clipboard holds now.
+    bool canPaste() const;
+    // Pastes the copied fields on the page being looked at, where they were on theirs (a
+    // little down and right if that's on top of fields already there), as one undo step.
+    // Their names count on from the originals'. The new fields' ids; they are selected.
+    QList<int> paste();
+    // Copies the selected fields just below themselves, as one undo step. Duplicating
+    // the copies again, once they have been moved, moves the next copies as far again: a
+    // row moved to the next line makes the next row on the line after. The new ids.
+    QList<int> duplicateSelected();
 
     // Adds a field as one undo step; its id.
     int addField(const FieldSpec &spec, const QString &undoText);
@@ -148,6 +168,12 @@ private:
     void renderPages();
     int pageAt(QPointF scenePos, QPointF *pagePos) const;
     void nudgeSelected(QPointF delta);
+    void removeFields(const QList<FieldItem *> &fields, const QString &undoText);
+    // Copies of `originals` (each with its page and box) added as one undo step.
+    QList<int> addCopies(const QList<FieldSpec> &originals, const QSet<QString> &wholeGroups, const QString &undoText);
+    // Moves boxes that went past a page's edge back onto it, keeping each page's boxes
+    // where they are to each other as far as the page allows.
+    void fitOnPages(QList<FieldSpec> &specs) const;
     void updateCurrentPage();
 
     std::unique_ptr<Poppler::Document> m_document;
@@ -160,6 +186,9 @@ private:
     // Ids in the order set; a field no longer there or no longer calculating is passed
     // over, so undoing its removal puts it back in its place.
     QList<int> m_calculationOrder;
+    // The last duplicate: the fields copied and their copies, in pairs.
+    QList<int> m_duplicatedFrom;
+    QList<int> m_duplicates;
     std::optional<FieldSpec::Kind> m_tool;
     QGraphicsRectItem *m_rubberBand = nullptr;
     int m_rubberPage = -1;

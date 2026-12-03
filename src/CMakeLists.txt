@@ -6,6 +6,7 @@ add_library(blankettcore STATIC
     core/fieldcalc.cpp core/fieldcalc.h
     core/fieldflags.h
     core/fieldrename.cpp core/fieldrename.h
+    core/fieldcopy.cpp core/fieldcopy.h
     core/fieldformat.cpp core/fieldformat.h
     core/fieldscripts.cpp core/fieldscripts.h
     core/fieldspec.h

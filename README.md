@@ -92,16 +92,26 @@ place.
    formula such as `Qty * Price`), list items, or value when ticked. Radio buttons with
    the same name are one group. A field that gets a calculation is locked (read-only), so
    the result can't be typed over; untick **Lock the result** to allow it.
-4. **Edit > Calculation Order…** (or **Change…** next to a calculated field's place)
+4. **Edit > Duplicate** (Ctrl+D) copies the selected fields just below themselves
+   (Ctrl+click to select several). Names count on (`Qty 1` → `Qty 2`), and a calculation
+   among the copied fields works on the copies: duplicate a row whose subtotal is
+   `Qty 1 * Price 1` and the new row's is `Qty 2 * Price 2`. Move the copies to the next
+   line and duplicate them again: the next copies go as far again. **Copy**, **Cut** and
+   **Paste** do the same across pages, and into another PDF opened after copying; paste
+   goes on the page you're looking at. A radio button copied on its own is another choice of its group; a whole
+   group copied is a new group.
+5. **Edit > Calculation Order…** (or **Change…** next to a calculated field's place)
    sets the order calculated fields are worked out in: a total goes after the subtotals
    it adds up. A form's own order is kept, and grey fields keep their places in it.
-5. **Save** writes a copy (`form-form.pdf` for `form.pdf`) unless you choose otherwise;
+6. **Save** writes a copy (`form-form.pdf` for `form.pdf`) unless you choose otherwise;
    saving again writes the opened file plus the fields, never the fields twice.
 
 ## Known limits
 
 - Push buttons, a field shown in more than one place, and lists whose items have separate
   export values are shown in grey and kept as they are, not edited.
+- A field's own JavaScript (a format or calculation Blankett doesn't read) isn't
+  copied with it; Blankett says so when you copy one.
 - Signed and encrypted PDFs are refused: changing them would break the signatures, or
   needs the password.
 - Blankett draws field text in the standard fonts and in a form's own simple fonts. Text

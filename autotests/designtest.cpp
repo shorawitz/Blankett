@@ -20,6 +20,7 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QLabel>
@@ -649,6 +650,141 @@ private Q_SLOTS:
         for (int id : again.pageView()->calculationOrder())
             names << again.pageView()->field(id)->spec().name;
         QCOMPARE(names, QStringList({u"Subtotal"_s, u"Tax"_s, u"Total"_s}));
+    }
+
+    // A row of fields duplicated below itself, then again as far as the copy was moved;
+    // copied, cut and pasted with the Edit menu's actions.
+    void copyPasteAndDuplicate()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        QAction *duplicate = w->actionCollection()->action(u"duplicate_field"_s);
+        QAction *copy = w->actionCollection()->action(u"edit_copy"_s);
+        QAction *cut = w->actionCollection()->action(u"edit_cut"_s);
+        QAction *paste = w->actionCollection()->action(u"edit_paste"_s);
+        QVERIFY(duplicate && copy && cut && paste);
+        QGuiApplication::clipboard()->setText(u"nothing of Blankett's"_s);
+        QVERIFY(!duplicate->isEnabled() && !copy->isEnabled() && !cut->isEnabled() && !paste->isEnabled());
+
+        auto field = [&](const QString &name, const QRectF &box, const QString &expression = {}) {
+            const int id = view->drawField(FieldSpec::Kind::Text, 0, box);
+            FieldSpec s = view->field(id)->spec();
+            s.name = name;
+            if (!expression.isEmpty()) {
+                s.calculation.kind = FieldCalc::Calculation::Kind::Notation;
+                s.calculation.expression = expression;
+            }
+            view->changeField(id, s, u"test"_s);
+            return id;
+        };
+        auto names = [&](const QList<int> &ids) {
+            QStringList out;
+            for (int id : ids)
+                out << view->field(id)->spec().name;
+            return out;
+        };
+        const int total = field(u"Total"_s, QRectF(300, 400, 80, 18), u"Subtotal\\ 1 + Shipping"_s);
+        const int qty = field(u"Qty 1"_s, QRectF(130, 100, 60, 18));
+        const int subtotal = field(u"Subtotal 1"_s, QRectF(200, 100, 80, 18), u"Qty\\ 1 * 2"_s);
+        view->setCalculationOrder({subtotal, total});
+
+        view->selectFields({qty, subtotal});
+        QVERIFY(duplicate->isEnabled() && copy->isEnabled());
+        const int before = view->undoStack()->index();
+        duplicate->trigger();
+        QCOMPARE(view->undoStack()->index(), before + 1);
+        QList<FieldItem *> copies = view->selectedFields();
+        QCOMPARE(copies.size(), 2);
+        QCOMPARE(copies.at(0)->spec().name, u"Qty 2"_s);
+        QCOMPARE(copies.at(1)->spec().name, u"Subtotal 2"_s);
+        expectNear(copies.at(0)->spec().rect, QRectF(130, 122, 60, 18));
+        expectNear(copies.at(1)->spec().rect, QRectF(200, 122, 80, 18));
+        QCOMPARE(copies.at(1)->spec().calculation.expression, u"Qty\\ 2 * 2"_s);
+        // Worked out after the subtotal it was copied from, still before the total.
+        QCOMPARE(names(view->calculationOrder()), QStringList({u"Subtotal 1"_s, u"Subtotal 2"_s, u"Total"_s}));
+
+        // Moved to the next printed line, then duplicated again: the next line after it.
+        for (FieldItem *c : std::as_const(copies)) {
+            FieldSpec s = c->spec();
+            s.rect.moveTop(130);
+            view->changeField(c->id(), s, u"test"_s);
+        }
+        view->selectFields({copies.at(0)->id(), copies.at(1)->id()});
+        duplicate->trigger();
+        QList<FieldItem *> third = view->selectedFields();
+        QCOMPARE(third.at(0)->spec().name, u"Qty 3"_s);
+        expectNear(third.at(0)->spec().rect, QRectF(130, 160, 60, 18));
+        QCOMPARE(third.at(1)->spec().calculation.expression, u"Qty\\ 3 * 2"_s);
+        view->undoStack()->undo();
+        QCOMPARE(view->fields().size(), 5);
+
+        // Copy and paste on the same page: just off the original, the next free name.
+        view->selectFields({qty});
+        copy->trigger();
+        QVERIFY(paste->isEnabled());
+        paste->trigger();
+        FieldItem *pasted = view->selectedField();
+        QVERIFY(pasted);
+        QCOMPARE(pasted->spec().name, u"Qty 3"_s);
+        expectNear(pasted->spec().rect, QRectF(140, 110, 60, 18));
+        QVERIFY(pasted->spec().origin.isNew());
+
+        // Cut and pasted, a field keeps its name.
+        view->selectFields({total});
+        cut->trigger();
+        QVERIFY(!view->field(total));
+        paste->trigger();
+        QCOMPARE(view->selectedField()->spec().name, u"Total"_s);
+        expectNear(view->selectedField()->spec().rect, QRectF(300, 400, 80, 18));
+
+        // Something else copied: nothing of Blankett's to paste.
+        QGuiApplication::clipboard()->setText(u"Qty"_s);
+        QVERIFY(!paste->isEnabled());
+        QVERIFY(view->paste().isEmpty());
+
+        const QString saved = m_dir.filePath(u"copies.pdf"_s);
+        QVERIFY(w->saveTo(saved));
+        MainWindow again;
+        QVERIFY(again.openFile(saved));
+        QStringList read;
+        QString subtotal2;
+        for (const FieldItem *f : again.pageView()->fields()) {
+            read << f->spec().name;
+            if (f->spec().name == u"Subtotal 2"_s)
+                subtotal2 = f->spec().calculation.expression;
+        }
+        read.sort();
+        QCOMPARE(read, QStringList({u"Qty 1"_s, u"Qty 2"_s, u"Qty 3"_s, u"Subtotal 1"_s, u"Subtotal 2"_s, u"Total"_s}));
+        QCOMPARE(subtotal2, u"Qty\\ 2 * 2"_s);
+    }
+
+    // Copied radio buttons: one alone is another choice of its group; the whole group
+    // duplicated is a new group.
+    void duplicateRadioButtons()
+    {
+        auto w = openWindow(makePdf());
+        QVERIFY(w);
+        PageView *view = w->pageView();
+        const int a = view->drawField(FieldSpec::Kind::Radio, 0, QRectF(100, 100, 12, 12));
+        FieldSpec s = view->field(a)->spec();
+        s.name = u"Size"_s;
+        s.checked = true;
+        view->changeField(a, s, u"test"_s);
+
+        view->selectFields({a});
+        const QList<int> one = view->duplicateSelected();
+        QCOMPARE(one.size(), 1);
+        QCOMPARE(view->field(one.at(0))->spec().name, u"Size"_s);
+        QCOMPARE(view->field(one.at(0))->spec().exportValue, u"Choice2"_s);
+        QVERIFY(!view->field(one.at(0))->spec().checked);
+
+        view->selectFields({a, one.at(0)});
+        const QList<int> group = view->duplicateSelected();
+        QCOMPARE(view->field(group.at(0))->spec().name, u"Size 2"_s);
+        QCOMPARE(view->field(group.at(1))->spec().name, u"Size 2"_s);
+        QCOMPARE(view->field(group.at(1))->spec().exportValue, u"Choice2"_s);
+        QVERIFY(w->saveTo(m_dir.filePath(u"radios.pdf"_s)));
     }
 
     void calculationOrderDialog()

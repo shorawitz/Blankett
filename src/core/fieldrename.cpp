@@ -97,18 +97,22 @@ bool uses(const FieldCalc::Calculation &calculation, const QString &name)
 
 FieldCalc::Calculation renamed(const FieldCalc::Calculation &calculation, const QString &from, const QString &to)
 {
+    return renamed(calculation, QHash<QString, QString>{{from, to}});
+}
+
+FieldCalc::Calculation renamed(const FieldCalc::Calculation &calculation, const QHash<QString, QString> &newNames)
+{
     FieldCalc::Calculation c = calculation;
     if (c.kind == FieldCalc::Calculation::Kind::Simple) {
         for (QString &f : c.fields)
-            if (f == from)
-                f = to;
+            f = newNames.value(f, f);
         c.fields.removeDuplicates();
     } else if (c.kind == FieldCalc::Calculation::Kind::Notation) {
         const QList<NameToken> tokens = names(c.expression);
         // From the end, so the earlier positions still hold.
         for (auto t = tokens.crbegin(); t != tokens.crend(); ++t)
-            if (t->name == from)
-                c.expression.replace(t->start, t->end - t->start, inNotation(to));
+            if (newNames.contains(t->name))
+                c.expression.replace(t->start, t->end - t->start, inNotation(newNames.value(t->name)));
     }
     return c;
 }
