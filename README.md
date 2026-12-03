@@ -92,7 +92,7 @@ place.
    formula such as `Qty * Price`), list items, or value when ticked. Radio buttons with
    the same name are one group. A field that gets a calculation is locked (read-only), so
    the result can't be typed over; untick **Lock the result** to allow it.
-4. **Edit > Duplicate** (Ctrl+D) copies the selected fields just below themselves
+4. **Edit > Duplicate** (Ctrl+Shift+D) copies the selected fields just below themselves
    (Ctrl+click to select several). Names count on (`Qty 1` → `Qty 2`), and a calculation
    among the copied fields works on the copies: duplicate a row whose subtotal is
    `Qty 1 * Price 1` and the new row's is `Qty 2 * Price 2`. Move the copies to the next

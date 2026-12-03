@@ -125,7 +125,7 @@ void MainWindow::setupActions()
     duplicate->setText(i18nc("@action", "Duplicate"));
     duplicate->setIcon(QIcon::fromTheme(u"edit-copy"_s));
     duplicate->setToolTip(i18nc("@info:tooltip", "Copy the selected fields just below them, with names that count on"));
-    ac->setDefaultShortcut(duplicate, QKeySequence(Qt::CTRL | Qt::Key_D));
+    ac->setDefaultShortcut(duplicate, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
     connect(duplicate, &QAction::triggered, m_view, &PageView::duplicateSelected);
 
     QAction *remove = ac->addAction(u"remove_field"_s);

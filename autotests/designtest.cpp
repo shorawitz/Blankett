@@ -664,6 +664,8 @@ private Q_SLOTS:
         QAction *cut = w->actionCollection()->action(u"edit_cut"_s);
         QAction *paste = w->actionCollection()->action(u"edit_paste"_s);
         QVERIFY(duplicate && copy && cut && paste);
+        // Ctrl+D is Kachet's Add Today's Date: the two apps don't give one key two jobs.
+        QCOMPARE(duplicate->shortcut(), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
         QGuiApplication::clipboard()->setText(u"nothing of Blankett's"_s);
         QVERIFY(!duplicate->isEnabled() && !copy->isEnabled() && !cut->isEnabled() && !paste->isEnabled());
 
