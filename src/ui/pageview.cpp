@@ -3,21 +3,26 @@
 
 #include "pageview.h"
 
+#include "fieldcopy.h"
 #include "fielditem.h"
 #include "fieldrename.h"
 
 #include <KLocalizedString>
 
+#include <QClipboard>
 #include <QGraphicsPixmapItem>
+#include <QGuiApplication>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollBar>
 #include <QStyleOptionGraphicsItem>
 #include <QUndoCommand>
 #include <QUndoStack>
+#include <QUuid>
 #include <QWheelEvent>
 
 #include <poppler-form.h>
@@ -32,6 +37,23 @@ namespace
 {
 constexpr qreal PageGap = 12;
 constexpr qreal DragThreshold = 3; // points: less than this is a click, not a drag
+constexpr qreal DuplicateGap = 4; // points between a field and its duplicate below it
+constexpr qreal PasteStep = 10; // points a paste moves down and right off fields already there
+
+// The fields copied last, kept when another PDF is opened. The clipboard itself holds
+// only a token for them (and their names as text), so copying anything else elsewhere
+// means there is nothing of Blankett's to paste.
+struct CopiedFields {
+    QList<FieldSpec> fields; // as they were, on their own pages
+    QSet<QString> wholeGroups; // radio groups copied with all their buttons
+    QByteArray token;
+};
+CopiedFields &copiedFields()
+{
+    static CopiedFields copied;
+    return copied;
+}
+const QString FieldsMimeType = u"application/x-blankett-fields"_s;
 
 // One step on the undo stack: a field from one state to another, where no state means
 // the field isn't there (so adding and removing are the same command).
@@ -163,6 +185,8 @@ void PageView::clear()
     m_fields.clear();
     m_lockedNames.clear();
     m_calculationOrder.clear();
+    m_duplicatedFrom.clear();
+    m_duplicates.clear();
     scene()->clear();
     m_pages.clear();
     m_pictures.clear();
@@ -298,6 +322,221 @@ FieldItem *PageView::selectedField() const
     return found;
 }
 
+QList<FieldItem *> PageView::selectedFields() const
+{
+    QList<FieldItem *> out;
+    for (FieldItem *f : fields())
+        if (f->isSelected())
+            out << f;
+    return out;
+}
+
+void PageView::selectFields(const QList<int> &ids)
+{
+    scene()->clearSelection();
+    for (int id : ids)
+        if (FieldItem *f = field(id))
+            f->setSelected(true);
+    if (!ids.isEmpty())
+        if (FieldItem *f = field(ids.first()))
+            ensureVisible(f, 40, 40);
+}
+
+int PageView::copySelected()
+{
+    const QList<FieldItem *> selected = selectedFields();
+    if (selected.isEmpty())
+        return 0;
+    CopiedFields copied;
+    int ownScripts = 0;
+    for (const FieldItem *f : selected) {
+        copied.fields << f->spec();
+        ownScripts += f->spec().customScripts || f->spec().ownCalculation ? 1 : 0;
+        if (f->spec().kind == FieldSpec::Kind::Radio)
+            copied.wholeGroups.insert(f->spec().name);
+    }
+    // A group is whole only if none of its buttons was left out.
+    for (const FieldItem *f : std::as_const(m_fields))
+        if (f->spec().kind == FieldSpec::Kind::Radio && !f->isSelected())
+            copied.wholeGroups.remove(f->spec().name);
+    copied.token = QUuid::createUuid().toByteArray();
+
+    QStringList names;
+    for (const FieldSpec &f : std::as_const(copied.fields))
+        if (!names.contains(f.name))
+            names << f.name;
+    auto *mime = new QMimeData;
+    mime->setData(FieldsMimeType, copied.token);
+    mime->setText(names.join(u'\n'));
+    copiedFields() = copied;
+    QGuiApplication::clipboard()->setMimeData(mime);
+    return ownScripts;
+}
+
+int PageView::cutSelected()
+{
+    const QList<FieldItem *> selected = selectedFields();
+    const int ownScripts = copySelected();
+    removeFields(selected, selected.size() == 1 ? i18nc("@action undo", "Cut Field") : i18nc("@action undo", "Cut Fields"));
+    return ownScripts;
+}
+
+bool PageView::canPaste() const
+{
+    const CopiedFields &copied = copiedFields();
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    return !isEmpty() && !copied.token.isEmpty() && mime && mime->data(FieldsMimeType) == copied.token;
+}
+
+QList<int> PageView::paste()
+{
+    if (!canPaste())
+        return {};
+    QList<FieldSpec> specs = copiedFields().fields;
+    int first = specs.first().page;
+    for (const FieldSpec &f : std::as_const(specs))
+        first = std::min(first, f.page);
+    // Onto the page being looked at, and the pages after it for fields copied from several.
+    const int here = std::max(m_currentPage, 0);
+    for (FieldSpec &f : specs)
+        f.page = std::clamp(here + f.page - first, 0, pageCount() - 1);
+    fitOnPages(specs);
+    auto onTopOfOthers = [&] {
+        for (const FieldSpec &s : std::as_const(specs))
+            for (const FieldItem *f : std::as_const(m_fields))
+                if (f->spec().page == s.page && (f->spec().rect.topLeft() - s.rect.topLeft()).manhattanLength() < 0.5)
+                    return true;
+        return false;
+    };
+    for (int tries = 0; tries < 50 && onTopOfOthers(); ++tries) {
+        for (FieldSpec &f : specs)
+            f.rect.translate(PasteStep, PasteStep);
+        fitOnPages(specs);
+    }
+    return addCopies(specs, copiedFields().wholeGroups, specs.size() == 1 ? i18nc("@action undo", "Paste Field") : i18nc("@action undo", "Paste Fields"));
+}
+
+QList<int> PageView::duplicateSelected()
+{
+    const QList<FieldItem *> selected = selectedFields();
+    if (selected.isEmpty())
+        return {};
+    QList<int> ids;
+    for (const FieldItem *f : selected)
+        ids << f->id();
+
+    // Duplicating the last copies again: as far on from them as they are from theirs.
+    std::optional<QPointF> offset;
+    QList<int> sorted = m_duplicates;
+    std::sort(sorted.begin(), sorted.end());
+    if (!ids.isEmpty() && ids == sorted) {
+        for (qsizetype i = 0; i < m_duplicates.size(); ++i) {
+            const FieldItem *from = field(m_duplicatedFrom.at(i));
+            const FieldItem *to = field(m_duplicates.at(i));
+            if (!from || !to || from->spec().page != to->spec().page) {
+                offset.reset();
+                break;
+            }
+            const QPointF delta = to->spec().rect.topLeft() - from->spec().rect.topLeft();
+            if (offset && (delta - *offset).manhattanLength() > 0.01) {
+                offset.reset();
+                break;
+            }
+            offset = delta;
+        }
+    }
+    if (!offset) {
+        QRectF all;
+        for (const FieldItem *f : selected)
+            all = all.isNull() ? f->spec().rect : all.united(f->spec().rect);
+        offset = QPointF(0, all.height() + DuplicateGap);
+    }
+
+    QList<FieldSpec> specs;
+    for (const FieldItem *f : selected) {
+        FieldSpec s = f->spec();
+        s.rect.translate(*offset);
+        specs << s;
+    }
+    fitOnPages(specs);
+    QSet<QString> wholeGroups;
+    for (const FieldItem *f : selected)
+        if (f->spec().kind == FieldSpec::Kind::Radio)
+            wholeGroups.insert(f->spec().name);
+    for (const FieldItem *f : std::as_const(m_fields))
+        if (f->spec().kind == FieldSpec::Kind::Radio && !f->isSelected())
+            wholeGroups.remove(f->spec().name);
+    const QList<int> copies =
+        addCopies(specs, wholeGroups, specs.size() == 1 ? i18nc("@action undo", "Duplicate Field") : i18nc("@action undo", "Duplicate Fields"));
+    m_duplicatedFrom = ids;
+    m_duplicates = copies;
+    return copies;
+}
+
+QList<int> PageView::addCopies(const QList<FieldSpec> &originals, const QSet<QString> &wholeGroups, const QString &undoText)
+{
+    FieldCopy::Target target;
+    target.nameFree = [this](const QString &name, FieldSpec::Kind kind) {
+        return nameAvailable(name, 0, kind);
+    };
+    target.groupExports = [this](const QString &name) {
+        QStringList exports;
+        for (const FieldItem *f : fields())
+            if (f->spec().kind == FieldSpec::Kind::Radio && f->spec().name == name)
+                exports << f->spec().exportValue;
+        return exports;
+    };
+    const QList<FieldSpec> copies = FieldCopy::make(originals, wholeGroups, target);
+
+    // A copy that calculates is worked out right after the field it was copied from, so a
+    // total worked out after that one still comes after the copy.
+    QList<int> order = calculationOrder();
+    QHash<int, int> lastAfter; // field copied from -> the last copy put after it
+    QList<int> ids;
+    m_undo->beginMacro(undoText);
+    for (qsizetype i = 0; i < copies.size(); ++i) {
+        const int id = m_nextId++;
+        m_undo->push(new FieldCommand(this, id, std::nullopt, copies.at(i), QString()));
+        ids << id;
+        if (!copies.at(i).calculates())
+            continue;
+        int from = 0;
+        for (const FieldItem *f : fields())
+            if (!ids.contains(f->id()) && f->spec().name == originals.at(i).name && f->spec().calculates())
+                from = f->id();
+        const qsizetype at = from ? order.indexOf(lastAfter.value(from, from)) : -1;
+        if (at < 0) {
+            order << id;
+            continue;
+        }
+        order.insert(at + 1, id);
+        lastAfter.insert(from, id);
+    }
+    setCalculationOrder(order);
+    m_undo->endMacro();
+    selectFields(ids);
+    return ids;
+}
+
+void PageView::fitOnPages(QList<FieldSpec> &specs) const
+{
+    QHash<int, QRectF> spread; // page -> the boxes on it, all together
+    for (const FieldSpec &f : std::as_const(specs))
+        spread[f.page] = spread.value(f.page).isNull() ? f.rect : spread.value(f.page).united(f.rect);
+    for (FieldSpec &f : specs) {
+        const QRectF page(QPointF(0, 0), pageSize(f.page));
+        const QRectF all = spread.value(f.page);
+        const QPointF shift(std::clamp(all.left(), 0.0, std::max(0.0, page.width() - all.width())) - all.left(),
+                            std::clamp(all.top(), 0.0, std::max(0.0, page.height() - all.height())) - all.top());
+        QRectF box = f.rect.translated(shift);
+        // Boxes too far apart for the page (copied from a bigger one) each stay on it.
+        box.setSize(box.size().boundedTo(page.size()));
+        box.moveLeft(std::clamp(box.left(), 0.0, page.width() - box.width()));
+        box.moveTop(std::clamp(box.top(), 0.0, page.height() - box.height()));
+        f.rect = box;
+    }
+}
+
 void PageView::selectField(int id)
 {
     scene()->clearSelection();
@@ -329,15 +568,21 @@ void PageView::changeField(int id, const FieldSpec &spec, const QString &undoTex
 
 void PageView::removeSelected()
 {
-    QList<FieldItem *> selected;
-    for (QGraphicsItem *item : scene()->selectedItems())
-        if (auto *f = dynamic_cast<FieldItem *>(item))
-            selected << f;
-    if (selected.isEmpty())
+    const QList<FieldItem *> selected = selectedFields();
+    removeFields(selected, selected.size() == 1 ? i18nc("@action undo", "Remove Field") : i18nc("@action undo", "Remove Fields"));
+}
+
+void PageView::removeFields(const QList<FieldItem *> &fields, const QString &undoText)
+{
+    if (fields.isEmpty())
         return;
-    m_undo->beginMacro(selected.size() == 1 ? i18nc("@action undo", "Remove Field") : i18nc("@action undo", "Remove Fields"));
-    for (FieldItem *f : std::as_const(selected))
-        m_undo->push(new FieldCommand(this, f->id(), f->spec(), std::nullopt, QString()));
+    // Their ids, not the items: each removal deletes its item.
+    QList<std::pair<int, FieldSpec>> gone;
+    for (const FieldItem *f : fields)
+        gone.emplace_back(f->id(), f->spec());
+    m_undo->beginMacro(undoText);
+    for (const auto &[id, spec] : std::as_const(gone))
+        m_undo->push(new FieldCommand(this, id, spec, std::nullopt, QString()));
     m_undo->endMacro();
 }
 

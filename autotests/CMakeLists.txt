@@ -8,6 +8,7 @@ find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test)
 ecm_add_tests(
     fieldscriptstest.cpp
     fieldrenametest.cpp
+    fieldcopytest.cpp
     LINK_LIBRARIES blankettcore KF6::I18n Qt6::Test
 )
 
